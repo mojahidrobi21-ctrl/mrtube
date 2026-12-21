@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Logo 1 gradient: deep purple -> violet -> cyan -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:startColor="#4c1d95"
+        android:centerColor="#7c3aed"
+        android:centerY="0.45"
+        android:endColor="#06b6d4"
+        android:type="linear" />
+</shape>

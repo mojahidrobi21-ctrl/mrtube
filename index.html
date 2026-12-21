@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MRTube</title>
+<meta name="description" content="MRTube — ad ছাড়া YouTube ভিডিও, phone lock করলেও background play চেষ্টা">
+<meta name="theme-color" content="#0f0f0f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="data:image/png;base64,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">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MRTube">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+:root{--bg:#0f0f0f;--card:#1a1a1a;--chip:#272727;--text:#fff;--muted:#aaa;--green:#22c55e}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding-bottom:78px}
+header{position:sticky;top:0;z-index:20;background:rgba(15,15,15,.96);backdrop-filter:blur(8px);padding:calc(env(safe-area-inset-top) + 10px) 14px 8px}
+.top{display:flex;align-items:center;gap:10px;max-width:900px;margin:0 auto}
+.logo{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#7c3aed,#06b6d4);display:flex;align-items:center;justify-content:center;font-weight:900;font-size:18px;flex:0 0 auto}
+.logo b{color:#a3e635}
+.name{font-weight:900;font-size:20px;line-height:1.1}.sub{color:var(--muted);font-size:11px}
+.search{flex:1;display:flex;background:var(--chip);border-radius:999px;overflow:hidden;margin-left:6px}
+.search input{flex:1;min-width:0;background:transparent;border:0;color:#fff;padding:11px 14px;font-size:15px;outline:none}
+.search button{background:#3a3a3a;border:0;color:#fff;padding:0 16px;font-size:16px;cursor:pointer}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:10px 2px 4px;max-width:900px;margin:0 auto;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{background:var(--chip);color:#fff;border:0;border-radius:9px;padding:8px 14px;font-size:14px;font-weight:700;white-space:nowrap;cursor:pointer}
+.chip.sel{background:#fff;color:#000}
+main{max-width:900px;margin:0 auto}
+#playerWrap{display:none;background:#000}
+#playerWrap.open{display:block}
+video{width:100%;aspect-ratio:16/9;background:#000;display:block}
+audio{width:100%;display:none}
+.pmeta{padding:13px 16px 4px}.ptitle{font-weight:800;font-size:17px;line-height:1.4}
+.pchan{color:var(--muted);font-size:13px;margin-top:5px}
+.actions{display:flex;gap:8px;padding:10px 16px 16px;flex-wrap:wrap}
+.act{background:var(--chip);color:#fff;border:0;border-radius:999px;padding:10px 15px;font-size:14px;font-weight:800;cursor:pointer}
+.act.green{background:#14532d;color:#86efac}.act.on{background:#fff;color:#000}
+.vid{cursor:pointer}
+.thumb{position:relative;aspect-ratio:16/9;background:#1c1c1c;overflow:hidden}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.dur{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.85);padding:3px 7px;border-radius:6px;font-size:12px;font-weight:700}
+.meta{display:flex;gap:12px;padding:12px 14px 20px}
+.ava{width:42px;height:42px;border-radius:50%;flex:0 0 auto;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:17px;color:#fff}
+.title{font-weight:700;font-size:16px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.chan{color:var(--muted);font-size:13px;margin-top:4px;line-height:1.45}
+.dl{margin-left:auto;width:42px;height:42px;border-radius:50%;background:var(--green);color:#052e16;border:0;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:19px;flex:0 0 auto;cursor:pointer}
+.skel{margin:6px 14px 22px}.sk{aspect-ratio:16/9;border-radius:14px;background:linear-gradient(100deg,#1c1c1c 40%,#2e2e2e 50%,#1c1c1c 60%);background-size:200% 100%;animation:sh 1.2s infinite}
+@keyframes sh{to{background-position:-200% 0}}
+.skl{height:14px;border-radius:7px;background:#242424;margin-top:12px}
+.msg{margin:18px 14px;background:var(--card);border:1px solid #2c2c2c;border-radius:18px;padding:18px;line-height:1.65;font-size:15px}
+.msg button{background:#fff;color:#000;border:0;border-radius:999px;padding:10px 18px;font-weight:800;cursor:pointer;margin-top:10px}
+nav{position:fixed;left:0;right:0;bottom:0;z-index:30;background:rgba(15,15,15,.97);border-top:1px solid #272727;display:flex;padding:8px 4px calc(env(safe-area-inset-bottom) + 8px)}
+nav button{flex:1;background:none;border:0;color:#aaa;font-size:11px;font-weight:800;line-height:1.6;cursor:pointer}
+nav button .ic{font-size:20px;display:block}
+nav button.sel{color:#fff}
+.toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:#fff;color:#000;font-weight:800;font-size:14px;padding:12px 18px;border-radius:999px;z-index:50;display:none;max-width:92vw;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.5)}
+@media(min-width:700px){.feed{display:grid;grid-template-columns:1fr 1fr;gap:0 14px;padding:0 14px}.thumb{border-radius:14px}.meta{padding-left:2px;padding-right:2px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <div class="logo">M<b>▶</b></div>
+    <div><div class="name">MRTube</div><div class="sub">by Mujahid • ad ছাড়া • v1.0</div></div>
+    <form class="search" id="searchForm"><input id="q" type="search" placeholder="ভিডিও খুঁজুন বা link বসান" autocomplete="off"><button type="submit" aria-label="খুঁজুন">🔎</button></form>
+  </div>
+  <div class="chips" id="chips"></div>
+</header>
+
+<main>
+  <section id="playerWrap">
+    <video id="video" controls playsinline preload="auto"></video>
+    <audio id="audio" controls preload="auto"></audio>
+    <div class="pmeta"><div class="ptitle" id="pTitle"></div><div class="pchan" id="pChan"></div></div>
+    <div class="actions">
+      <button class="act" id="favBtn">🤍 পছন্দ</button>
+      <button class="act" id="shareBtn">↗ Share</button>
+      <button class="act green" id="dlBtn">↓ Download</button>
+      <button class="act" id="audioBtn">🎵 Audio only</button>
+      <button class="act" id="closeBtn">✕ বন্ধ</button>
+    </div>
+  </section>
+  <div id="content"></div>
+</main>
+
+<nav id="nav">
+  <button data-tab="home" class="sel"><span class="ic">⌂</span>Home</button>
+  <button data-tab="shorts"><span class="ic">▶</span>Shorts</button>
+  <button data-tab="library"><span class="ic">▦</span>Library</button>
+  <button data-tab="me"><span class="ic">👤</span>আমি</button>
+</nav>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const APP_VERSION="1.0";
+const COBALT=["https://api.cobalt.liubquanti.click/"];
+const INV_FALLBACK=["https://yt.chocolatemoo53.com","https://inv.nadeko.net","https://invidious.nerdvpn.de","https://invidious.tiekoetter.com"];
+const PIPED=["https://pipedapi.kavin.rocks","https://api.piped.yt","https://pipedapi.reallyaweso.me","https://pipedapi.leptons.xyz"];
+const CHIPS=[["সব","বাংলা জনপ্রিয় ভিডিও"],["গান","বাংলা গান"],["ওয়াজ","বাংলা ওয়াজ"],["খবর","বাংলাদেশ খবর"],["সিনেমা","বাংলা সিনেমা"],["খেলা","ক্রিকেট খেলা"]];
+const $=s=>document.querySelector(s);
+let tab="home",chipIdx=0,current=null,audioMode=false,searchSeq=0,debounce=null;
+const store={
+ get(k,d){try{const v=localStorage.getItem("mrtube_"+k);return v?JSON.parse(v):d}catch(e){return d}},
+ set(k,v){try{localStorage.setItem("mrtube_"+k,JSON.stringify(v))}catch(e){}}
+};
+function toast(t){const el=$("#toast");el.textContent=t;el.style.display="block";clearTimeout(el._t);el._t=setTimeout(()=>el.style.display="none",3200)}
+function esc(s){return String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function bn(n){return String(n).replace(/\d/g,d=>"০১২৩৪৫৬৭৮৯"[d])}
+function views(v){if(!v&&v!==0)return"";v=+v;if(v>=1e7)return bn((v/1e7).toFixed(1).replace(/\.0$/,""))+" কোটি views";if(v>=1e5)return bn((v/1e5).toFixed(1).replace(/\.0$/,""))+" লাখ views";if(v>=1e3)return bn((v/1e3).toFixed(1).replace(/\.0$/,""))+" হাজার views";return bn(v)+" views"}
+function dur(s){s=+s||0;if(!s)return"";const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return (h?h+":":"")+String(m).padStart(h?2:1,"0")+":"+String(x).padStart(2,"0")}
+function ago(ts){if(!ts)return"";const d=(Date.now()/1000-ts)/86400;if(d<1)return"আজ";if(d<30)return bn(Math.floor(d))+" দিন আগে";if(d<365)return bn(Math.floor(d/30))+" মাস আগে";return bn(Math.floor(d/365))+" বছর আগে"}
+const GRADS=["linear-gradient(135deg,#7c3aed,#06b6d4)","linear-gradient(135deg,#db2777,#f97316)","linear-gradient(135deg,#059669,#84cc16)","linear-gradient(135deg,#2563eb,#06b6d4)","linear-gradient(135deg,#b45309,#eab308)"];
+function avaStyle(name){let h=0;for(const c of String(name||"M"))h=(h*31+c.charCodeAt(0))>>>0;return GRADS[h%GRADS.length]}
+async function fetchT(url,opt,ms){const c=new AbortController();const t=setTimeout(()=>c.abort(),ms||12000);try{return await fetch(url,Object.assign({},opt||{},{signal:c.signal}))}finally{clearTimeout(t)}}
+
+async function invInstances(){
+ const cached=store.get("inv",null);
+ if(cached&&Date.now()-cached.t<864e5)return cached.list;
+ try{
+  const r=await fetchT("https://api.invidious.io/instances.json",null,10000);
+  const d=await r.json();
+  const list=d.filter(x=>x[1]&&x[1].api&&x[1].uri&&x[1].uri.startsWith("https")).map(x=>x[1].uri);
+  const merged=[...new Set([...list,...INV_FALLBACK])];
+  store.set("inv",{t:Date.now(),list:merged});return merged;
+ }catch(e){return INV_FALLBACK}
+}
+function normInv(v){return{id:v.videoId,title:v.title,channel:v.author||"",views:v.viewCount,published:v.published,length:v.lengthSeconds,thumb:"https://i.ytimg.com/vi/"+v.videoId+"/mqdefault.jpg"}}
+function normPiped(v){const id=(v.url||"").split("v=")[1]||"";return{id,title:v.title,channel:v.uploaderName||"",views:v.views,published:v.uploaded?Math.floor(v.uploaded/1000):0,length:v.duration,thumb:id?"https://i.ytimg.com/vi/"+id+"/mqdefault.jpg":(v.thumbnail||"")}}
+async function searchYT(q){
+ const key="search_"+q.toLowerCase();
+ const cached=store.get(key,null);
+ if(cached&&Date.now()-cached.t<864e5&&cached.items.length)return cached.items;
+ let lastErr=null;
+ for(const base of await invInstances()){
+  try{
+   const r=await fetchT(base+"/api/v1/search?q="+encodeURIComponent(q)+"&type=video&sort_by=relevance",null,12000);
+   if(!r.ok)throw new Error(r.status);
+   const d=await r.json();
+   const items=(Array.isArray(d)?d:[]).filter(v=>v.type==="video"&&v.videoId).slice(0,20).map(normInv);
+   if(items.length){store.set(key,{t:Date.now(),items});return items}
+  }catch(e){lastErr=e}
+ }
+ for(const base of PIPED){
+  try{
+   const r=await fetchT(base+"/search?q="+encodeURIComponent(q)+"&filter=videos",null,12000);
+   if(!r.ok)throw new Error(r.status);
+   const d=await r.json();
+   const items=((d&&d.items)||[]).filter(v=>v.type==="stream").slice(0,20).map(normPiped).filter(v=>v.id);
+   if(items.length){store.set(key,{t:Date.now(),items});return items}
+  }catch(e){lastErr=e}
+ }
+ if(cached&&cached.items.length)return cached.items;
+ throw lastErr||new Error("search failed");
+}
+function skeleton(n){return '<div class="feed">'+Array.from({length:n||4},()=>'<div class="skel"><div class="sk"></div><div class="skl" style="width:85%"></div><div class="skl" style="width:55%"></div></div>').join("")+"</div>"}
+function card(v){
+ return '<article class="vid" data-id="'+esc(v.id)+'"><div class="thumb"><img loading="lazy" src="'+esc(v.thumb)+'" alt="">'+(v.length?'<span class="dur">'+dur(v.length)+"</span>":"")+'</div>'+
+ '<div class="meta"><div class="ava" style="background:'+avaStyle(v.channel)+'">'+esc((v.channel||"M").trim().charAt(0)||"M")+'</div>'+
+ '<div style="min-width:0"><div class="title">'+esc(v.title)+'</div><div class="chan"><b style="color:#ddd">'+esc(v.channel||"চ্যানেল")+"</b>"+(v.views?" • "+views(v.views):"")+(v.published?" • "+ago(v.published):"")+"</div></div>"+
+ '<button class="dl" data-dl="'+esc(v.id)+'" aria-label="Download">↓</button></div></article>';
+}
+function bindCards(items){
+ const byId={};items.forEach(v=>byId[v.id]=v);
+ document.querySelectorAll(".vid").forEach(el=>{
+  el.addEventListener("click",e=>{
+   const dl=e.target.closest("[data-dl]");
+   const v=byId[el.dataset.id];if(!v)return;
+   if(dl){e.stopPropagation();downloadVideo(v)}else playVideo(v,false);
+  });
+ });
+}
+async function loadFeed(q){
+ const seq=++searchSeq;
+ const cached=store.get("search_"+q.toLowerCase(),null);
+ if(cached&&cached.items.length){$("#content").innerHTML='<div class="feed">'+cached.items.map(card).join("")+"</div>";bindCards(cached.items)}
+ else $("#content").innerHTML=skeleton(4);
+ try{
+  const items=await searchYT(q);
+  if(seq!==searchSeq||tab==="library"||tab==="me")return;
+  $("#content").innerHTML='<div class="feed">'+items.map(card).join("")+"</div>";bindCards(items);
+ }catch(e){
+  if(seq!==searchSeq)return;
+  if(cached&&cached.items.length){toast("Net ধীর — আগের ভিডিওগুলোই দেখাচ্ছি");return}
+  $("#content").innerHTML='<div class="msg">😔 ভিডিও আনতে পারলাম না। Net ধীর হলে এমন হয়, বা free server ব্যস্ত আছে।<br>আবার চেষ্টা করুন, অথবা উপরে YouTube link বসিয়ে সরাসরি চালান।<br><button onclick="retryFeed()">আবার চেষ্টা করুন</button></div>';
+ }
+}
+window.retryFeed=()=>loadFeed(tab==="shorts"?"বাংলা shorts":CHIPS[chipIdx][1]);
+function renderChips(){
+ $("#chips").innerHTML=CHIPS.map((c,i)=>'<button class="chip'+(i===chipIdx&&tab==="home"?" sel":"")+'" data-i="'+i+'">'+c[0]+"</button>").join("");
+ document.querySelectorAll(".chip").forEach(b=>b.onclick=()=>{chipIdx=+b.dataset.i;setTab("home");renderChips();loadFeed(CHIPS[chipIdx][1])});
+}
+async function cobalt(url,body){
+ let last=null;
+ for(const base of COBALT){
+  try{
+   const r=await fetchT(base,{method:"POST",headers:{"Accept":"application/json","Content-Type":"application/json"},body:JSON.stringify(Object.assign({url},body))},25000);
+   const d=await r.json();
+   if(d&&(d.status==="tunnel"||d.status==="redirect")&&d.url)return d;
+   if(d&&d.status==="picker"&&d.picker&&d.picker[0]&&d.picker[0].url)return{url:d.picker[0].url,filename:d.filename};
+   last=new Error((d&&d.error&&d.error.code)||"cobalt error");
+  }catch(e){last=e}
+ }
+ throw last||new Error("stream failed");
+}
+function ytUrl(v){return "https://www.youtube.com/watch?v="+v.id}
+async function streamUrl(v,audio){
+ const key="stream_"+v.id+(audio?"_a":"_v");
+ const c=store.get(key,null);
+ if(c&&Date.now()<c.exp)return c.url;
+ const d=await cobalt(ytUrl(v),audio?{downloadMode:"audio",audioFormat:"mp3"}:{videoQuality:"720"});
+ store.set(key,{url:d.url,exp:Date.now()+25*60*1000});
+ return d.url;
+}
+function setMediaSession(v){
+ if(!("mediaSession" in navigator))return;
+ try{
+  navigator.mediaSession.metadata=new MediaMetadata({title:v.title||"MRTube",artist:v.channel||"MRTube",album:"MRTube",artwork:[{src:v.thumb||"",sizes:"320x180",type:"image/jpeg"}]});
+  const el=audioMode?$("#audio"):$("#video");
+  navigator.mediaSession.setActionHandler("play",()=>el.play());
+  navigator.mediaSession.setActionHandler("pause",()=>el.pause());
+  navigator.mediaSession.setActionHandler("seekbackward",()=>{el.currentTime=Math.max(0,el.currentTime-10)});
+  navigator.mediaSession.setActionHandler("seekforward",()=>{el.currentTime+=10});
+ }catch(e){}
+}
+async function playVideo(v,audio){
+ current=v;audioMode=!!audio;
+ const hist=store.get("history",[]).filter(x=>x.id!==v.id);hist.unshift(v);store.set("history",hist.slice(0,50));
+ $("#playerWrap").classList.add("open");
+ $("#pTitle").textContent=v.title||"";
+ $("#pChan").innerHTML="<b style='color:#ddd'>"+esc(v.channel||"চ্যানেল")+"</b>"+(v.views?" • "+views(v.views):"")+(audio?" • 🎵 Audio only":"");
+ updateFavBtn();
+ window.scrollTo({top:0,behavior:"smooth"});
+ const video=$("#video"),aud=$("#audio");
+ video.pause();aud.pause();
+ video.style.display=audio?"none":"block";aud.style.display=audio?"block":"none";
+ if(!audio)video.poster=v.thumb||"";
+ toast("▶ চালু হচ্ছে…");
+ try{
+  const url=await streamUrl(v,audio);
+  const el=audio?aud:video;
+  el.src=url;setMediaSession(v);
+  await el.play();
+  toast(audio?"🎵 Audio চলছে — lock করেও শোনার চেষ্টা হবে":"▶ চলছে — ad ছাড়া");
+ }catch(e){
+  toast("😔 চালাতে পারলাম না, আবার চেষ্টা করুন");
+  $("#pChan").innerHTML+=" <button class='act' onclick='retryPlay()'>আবার চেষ্টা করুন</button>";
+ }
+}
+window.retryPlay=()=>{if(current)playVideo(current,audioMode)};
+async function downloadVideo(v){
+ toast("↓ Download তৈরি হচ্ছে…");
+ try{
+  const d=await cobalt(ytUrl(v),{videoQuality:"720"});
+  const a=document.createElement("a");a.href=d.url;a.download=d.filename||"mrtube-video.mp4";document.body.appendChild(a);a.click();a.remove();
+  toast("↓ Download শুরু হয়েছে");
+ }catch(e){toast("😔 Download হয়নি, আবার চেষ্টা করুন")}
+}
+function favs(){return store.get("favs",[])}
+function updateFavBtn(){if(!current)return;const on=favs().some(x=>x.id===current.id);$("#favBtn").textContent=on?"❤️ পছন্দ":"🤍 পছন্দ";$("#favBtn").classList.toggle("on",on)}
+$("#favBtn").onclick=()=>{if(!current)return;let f=favs();if(f.some(x=>x.id===current.id)){f=f.filter(x=>x.id!==current.id);toast("পছন্দ থেকে সরানো হলো")}else{f.unshift(current);toast("❤️ পছন্দে রাখা হলো")}store.set("favs",f.slice(0,100));updateFavBtn()};
+$("#shareBtn").onclick=async()=>{if(!current)return;const data={title:current.title,text:current.title,url:ytUrl(current)};try{if(navigator.share)await navigator.share(data);else{await navigator.clipboard.writeText(data.url);toast("Link copy হয়েছে")}}catch(e){}};
+$("#dlBtn").onclick=()=>{if(current)downloadVideo(current)};
+$("#audioBtn").onclick=()=>{if(current)playVideo(current,!audioMode)};
+$("#closeBtn").onclick=()=>{$("#video").pause();$("#audio").pause();$("#playerWrap").classList.remove("open")};
+function parseLink(text){
+ const m=String(text||"").match(/(?:youtube\.com\/(?:watch\?v=|shorts\/|live\/)|youtu\.be\/)([\w-]{6,})/);
+ return m?m[1]:null;
+}
+$("#searchForm").addEventListener("submit",e=>{
+ e.preventDefault();const q=$("#q").value.trim();if(!q)return;
+ const id=parseLink(q);
+ if(id){playVideo({id,title:"YouTube ভিডিও",channel:"",thumb:"https://i.ytimg.com/vi/"+id+"/mqdefault.jpg"},false);return}
+ setTab("home");loadFeed(q);
+});
+$("#q").addEventListener("input",()=>{
+ clearTimeout(debounce);
+ const q=$("#q").value.trim();if(q.length<3||parseLink(q))return;
+ debounce=setTimeout(()=>{setTab("home");loadFeed(q)},600);
+});
+function setTab(t){
+ tab=t;
+ document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("sel",b.dataset.tab===t));
+ renderChips();
+}
+document.querySelectorAll("#nav button").forEach(b=>b.onclick=()=>{
+ const t=b.dataset.tab;setTab(t);
+ if(t==="home")loadFeed(CHIPS[chipIdx][1]);
+ else if(t==="shorts")loadFeed("বাংলা shorts ভিডিও");
+ else if(t==="library"){
+  const f=favs(),h=store.get("history",[]);
+  let html="";
+  if(f.length)html+='<div class="msg" style="margin-bottom:4px"><b>❤️ পছন্দের ভিডিও</b></div><div class="feed">'+f.map(card).join("")+"</div>";
+  if(h.length)html+='<div class="msg" style="margin-bottom:4px"><b>🕘 আগে দেখেছেন</b></div><div class="feed">'+h.map(card).join("")+"</div>";
+  $("#content").innerHTML=html||'<div class="msg">এখানে আপনার পছন্দের আর আগে দেখা ভিডিও থাকবে।<br>Home থেকে একটা ভিডিও চালান, তাহলেই এখানে আসবে।</div>';
+  bindCards([...f,...h]);
+ }
+ else if(t==="me"){
+  $("#content").innerHTML='<div class="msg"><b style="font-size:18px">MRTube</b> v'+APP_VERSION+'<br>by Mujahid<br><br>'+
+  '🔒 <b>Phone lock করলে:</b> Android-এ background-এ চলবে। iPhone-এ Apple মাঝে মাঝে বন্ধ করে দেয় — Audio only দিয়ে lock করে দেখুন, lock screen-এ pause/play আসার কথা। না চললে সেটা Apple-এর নিয়ম, app-এর দোষ না।<br><br>'+
+  '📧 <b>Gmail login:</b> Google অন্য app-এ Gmail login করতে দেয় না, আর আপনার password নেওয়া নিরাপদও না। তাই login ছাড়াই সব চলবে — শুধু subscription list আসবে না।<br><br>'+
+  '🚫 <b>Ad:</b> ভিডিওতে ad আসবে না।<br><br>'+
+  '📱 <b>iPhone-এ বসাতে:</b> Safari-তে খুলে Share → Add to Home Screen।<br>'+
+  '💻 <b>PC-তে:</b> browser-এ খুললেই চলবে, চাইলে Install-ও করা যাবে।</div>';
+ }
+});
+renderChips();
+loadFeed(CHIPS[0][1]);
+if("serviceWorker" in navigator&&location.protocol.startsWith("http")){
+ navigator.serviceWorker.register("sw.js").catch(()=>{});
+}
+</script>
+</body>
+</html>

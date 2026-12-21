@@ -1,0 +1,32 @@
+MRTube — iPhone আর PC-তে বসানোর নিয়ম (সহজ বাংলায়)
+====================================================
+
+📱 iPhone-এ বসাতে (একবারই):
+1. Safari browser-এ MRTube-এর link খুলুন।
+2. নিচে Share button (⬆️) চাপুন।
+3. "Add to Home Screen" চাপুন।
+4. "Add" চাপুন — home screen-এ MRTube icon এসে যাবে।
+এরপর icon চাপলেই app-এর মতো খুলবে।
+
+💻 PC-তে:
+1. Browser-এ (Chrome/Edge) MRTube-এর link খুললেই চলবে।
+2. চাইলে address bar-এর পাশে Install icon চেপে app হিসেবে বসাতে পারবেন।
+
+▶ ব্যবহার:
+- Home-এ ভিডিও আসবে, উপরে chip চেপে গান/ওয়াজ/খবর/সিনেমা/খেলা দেখতে পারবেন।
+- Search-এ নাম লিখলেই result আসবে। YouTube link বসালেও সরাসরি চলবে।
+- ভিডিওতে click করলেই play হবে, ad আসবে না।
+- সবুজ ↓ চাপলে download হবে। 🎵 Audio only চাপলে শুধু শব্দ চলবে।
+- 🤍 পছন্দ চাপলে Library-তে থাকবে।
+
+🔒 Phone lock করলে:
+- Android-এ background-এ চলতে থাকবে।
+- iPhone-এ Apple মাঝে মাঝে বন্ধ করে দেয়। Audio only দিয়ে lock করে দেখুন —
+  lock screen-এ pause/play আসার কথা। না চললে সেটা Apple-এর নিয়ম।
+
+📧 Gmail login:
+Google অন্য app-এ Gmail login করতে দেয় না, password নেওয়া নিরাপদও না।
+তাই login ছাড়াই সব চলবে — শুধু subscription list আসবে না।
+
+সমস্যা হলে screenshot পাঠাবেন।
+— Mujahid
