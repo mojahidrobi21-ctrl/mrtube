@@ -9,6 +9,10 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.MergingMediaSource;
+import androidx.media3.exoplayer.source.ProgressiveMediaSource;
+import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.MediaSessionService;
 
@@ -19,6 +23,8 @@ import androidx.media3.session.MediaSessionService;
  */
 public class PlaybackService extends MediaSessionService {
     public static volatile String streamUri = null;
+    public static volatile String audioUri = null; // adaptive audio merge
+    public static volatile boolean isHls = false;
     public static volatile String title = "";
     public static volatile String artist = "";
     public static volatile String thumb = "";
@@ -35,7 +41,17 @@ public class PlaybackService extends MediaSessionService {
                 .setBufferDurationsMs(15_000, 50_000, 800, 2_000)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
+        // ABR: assume slow net first (360p), upgrade as bandwidth proves.
+        androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+                selector = new androidx.media3.exoplayer.trackselection
+                        .DefaultTrackSelector(this);
+        selector.setParameters(selector.buildUponParameters()
+                .setMaxVideoSize(1280, 720));
         player = new ExoPlayer.Builder(this)
+                .setTrackSelector(selector)
+                .setBandwidthMeter(new androidx.media3.exoplayer.upstream
+                        .DefaultBandwidthMeter.Builder(this)
+                        .setInitialBitrateEstimate(500_000).build())
                 .setLoadControl(loadControl)
                 .setAudioAttributes(AudioAttributes.DEFAULT, true)
                 .setHandleAudioBecomingNoisy(true)
@@ -54,12 +70,31 @@ public class PlaybackService extends MediaSessionService {
         if (thumb != null && !thumb.isEmpty()) {
             meta.setArtworkUri(Uri.parse(thumb));
         }
-        MediaItem item = new MediaItem.Builder()
-                .setUri(Uri.parse(streamUri))
+        MediaItem.Builder itemBuilder = new MediaItem.Builder()
+                .setUri(Uri.parse(streamUri));
+        if (isHls) {
+            itemBuilder.setMimeType(
+                    androidx.media3.common.MimeTypes.APPLICATION_M3U8);
+        }
+        MediaItem item = itemBuilder
                 .setMediaId(streamUri)
                 .setMediaMetadata(meta.build())
                 .build();
-        player.setMediaItem(item, Math.max(0, startPositionMs));
+        if (audioUri != null && !audioUri.isEmpty()) {
+            // Adaptive quality (e.g. 1080p): merge video + audio streams.
+            DefaultHttpDataSource.Factory http =
+                    new DefaultHttpDataSource.Factory()
+                            .setUserAgent("Mozilla/5.0 (Linux; Android 15)");
+            MediaSource video = new ProgressiveMediaSource.Factory(http)
+                    .createMediaSource(item);
+            MediaSource audio = new ProgressiveMediaSource.Factory(http)
+                    .createMediaSource(MediaItem.fromUri(
+                            Uri.parse(audioUri)));
+            player.setMediaSource(new MergingMediaSource(video, audio),
+                    Math.max(0, startPositionMs));
+        } else {
+            player.setMediaItem(item, Math.max(0, startPositionMs));
+        }
         player.prepare();
         player.play();
     }

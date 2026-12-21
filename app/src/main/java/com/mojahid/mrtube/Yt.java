@@ -39,6 +39,8 @@ public final class Yt {
         public String videoId = "";
         public String title = "";
         public String channel = "";
+        public String channelId = "";
+        public String avatarUrl = "";
         public String thumbnail = "";
         public double durationSec = 0;
         public long viewCount = 0;
@@ -47,6 +49,20 @@ public final class Yt {
         public String url() {
             return "https://www.youtube.com/watch?v=" + videoId;
         }
+    }
+
+    static Video fromItem(Innertube.Item it) {
+        Video v = new Video();
+        v.videoId = it.videoId;
+        v.title = it.title;
+        v.channel = it.channel;
+        v.channelId = it.channelId;
+        v.avatarUrl = it.avatarUrl;
+        v.durationSec = it.durationSec;
+        v.viewCount = it.viewCount;
+        v.timestampSec = it.timestampSec;
+        v.thumbnail = YtFormat.smallThumb(it.videoId, "");
+        return v;
     }
 
     public static volatile long lastSearchMs = -1;
@@ -113,6 +129,30 @@ public final class Yt {
         } catch (Exception ignored) {}
     }
 
+    public static List<Video> cachedSearch(Context ctx, String query,
+                                           String params) {
+        return cachedSearch(ctx, query + "|" + params);
+    }
+
+    /** Latest videos from a followed channel (no login needed). */
+    public static List<Video> channelLatest(String channelId, String name,
+                                            int limit) {
+        try {
+            List<Video> out = new ArrayList<>();
+            if (channelId != null && channelId.startsWith("UC")) {
+                for (Innertube.Item it
+                        : Innertube.channelVideos(channelId, limit)) {
+                    Video v = fromItem(it);
+                    if (v.channel.isEmpty()) v.channel = name;
+                    out.add(v);
+                }
+            }
+            return out;
+        } catch (Exception e) {
+            return new ArrayList<>();
+        }
+    }
+
     /** Cancel the in-flight search (user typed something new). */
     public static void cancelSearch() {
         String id = currentSearchId;
@@ -124,8 +164,25 @@ public final class Yt {
 
     public static List<Video> search(Context ctx, String query, int limit)
             throws Exception {
+        return search(ctx, query, limit, "");
+    }
+
+    /** params: YouTube filter (today / most viewed), may be "". */
+    public static List<Video> search(Context ctx, String query, int limit,
+                                     String params) throws Exception {
         long t0 = System.currentTimeMillis();
         try {
+            // Fast path: Innertube WEB search (one HTTPS round-trip).
+            try {
+                List<Video> fast = new ArrayList<>();
+                for (Innertube.Item it : Innertube.search(query, limit, params)) {
+                    fast.add(fromItem(it));
+                }
+                if (!fast.isEmpty()) {
+                    putSearchCache(ctx, query + "|" + params, fast);
+                    return fast;
+                }
+            } catch (Exception ignored) {}
             Engine.ensureBlocking(ctx);
             YoutubeDLRequest req =
                     new YoutubeDLRequest("ytsearch" + limit + ":" + query);
@@ -149,7 +206,7 @@ public final class Yt {
             int start = out.indexOf('{');
             if (start < 0) throw new Exception(resp.getErr());
             List<Video> results = parseSearchEntries(new JSONObject(out.substring(start)));
-            putSearchCache(ctx, query, results);
+            putSearchCache(ctx, query + "|" + params, results);
             return results;
         } finally {
             lastSearchMs = System.currentTimeMillis() - t0;
@@ -205,6 +262,8 @@ public final class Yt {
                 o.put("id", v.videoId);
                 o.put("title", v.title);
                 o.put("channel", v.channel);
+                o.put("channelId", v.channelId);
+                o.put("avatar", v.avatarUrl);
                 o.put("thumbnail", v.thumbnail);
                 o.put("duration", v.durationSec);
                 o.put("views", v.viewCount);
@@ -227,6 +286,8 @@ public final class Yt {
                 v.videoId = o.optString("id", "");
                 v.title = o.optString("title", "Video");
                 v.channel = o.optString("channel", "");
+                v.channelId = o.optString("channelId", "");
+                v.avatarUrl = o.optString("avatar", "");
                 v.thumbnail = o.optString("thumbnail", "");
                 v.durationSec = o.optDouble("duration", 0);
                 v.viewCount = o.optLong("views", 0);
@@ -256,59 +317,84 @@ public final class Yt {
     private static final ConcurrentHashMap<String, Object[]> STREAM_MEM =
             new ConcurrentHashMap<>();
 
-    /** Progressive video+audio stream (≤720p), cached until near expiry. */
+    /** Progressive/HLS stream, low-quality first, cached to expiry. */
     public static String streamUrl(Context ctx, String url) throws Exception {
-        return streamUrl(ctx, url, false);
+        return playStream(ctx, url, false).url;
     }
 
     /** Audio-only stream for 🎵 Audio only / background listening. */
-    public static String audioStreamUrl(Context ctx, String url) throws Exception {
-        return streamUrl(ctx, url, true);
+    public static String audioStreamUrl(Context ctx, String url)
+            throws Exception {
+        return playStream(ctx, url, true).url;
     }
 
-    private static String streamUrl(Context ctx, String url, boolean audioOnly)
+    /**
+     * Tap-to-play resolve, hard-capped ~8s: Innertube client race
+     * only. The old yt-dlp fallback (25s watchdog) was the endless
+     * spinner Mojahid filmed — yt-dlp remains for downloads, not play.
+     */
+    public static Innertube.Stream playStream(Context ctx, String url,
+                                              boolean audioOnly)
             throws Exception {
         long t0 = System.currentTimeMillis();
         try {
             String key = (audioOnly ? "a:" : "v:") + url;
             Object[] hit = STREAM_MEM.get(key);
             if (hit != null && System.currentTimeMillis() < (Long) hit[0]) {
-                return (String) hit[1];
+                return (Innertube.Stream) hit[1];
             }
-            Engine.ensureBlocking(ctx);
-            YoutubeDLRequest req = new YoutubeDLRequest(url);
-            req.addOption("-g");
-            if (audioOnly) {
-                req.addOption("-f", "ba[ext=m4a]/ba/b");
-            } else {
-                // Progressive muxed first: plays immediately, no merge wait.
-                req.addOption("-f",
-                        "b[height<=720][vcodec!=none][acodec!=none]"
-                                + "/b[height<=480][vcodec!=none][acodec!=none]"
-                                + "/b[vcodec!=none][acodec!=none]/b");
+            String vid = Innertube.videoIdOf(url);
+            if (vid.isEmpty()) {
+                throw new Exception("unsupported url: " + url);
             }
-            req.addOption("--no-playlist");
-            req.addOption("--no-warnings");
-            req.addOption("--socket-timeout", 12);
-            req.addOption("--retries", 1);
-            req.addOption("--extractor-retries", 1);
-            req.addOption("--extractor-args",
-                    "youtube:player_client=default,-web_embedded");
-            YoutubeDLResponse resp = YoutubeDL.getInstance().execute(req);
-            String out = resp.getOut() == null ? "" : resp.getOut().trim();
-            for (String line : out.split("\n")) {
-                String t = line.trim();
-                if (t.startsWith("http")) {
-                    STREAM_MEM.put(key, new Object[]{
-                            YtFormat.streamCacheUntilMs(t,
-                                    System.currentTimeMillis()), t});
-                    return t;
-                }
-            }
-            throw new Exception(resp.getErr());
+            Innertube.Stream st = Innertube.playerStream(vid, audioOnly);
+            STREAM_MEM.put(key, new Object[]{st.expiresAtMs, st});
+            return st;
         } finally {
             lastStreamMs = System.currentTimeMillis() - t0;
             Log.i("MRTube", "stream " + lastStreamMs + "ms " + url);
+        }
+    }
+
+    /** YouTube-style search suggestions (fast, 3s cap). */
+    public static List<String> suggest(String query) throws Exception {
+        return Innertube.suggest(query);
+    }
+
+    /** Related videos via Innertube /next; null when unavailable. */
+    public static List<Video> related(String videoId, int limit) {
+        try {
+            List<Video> out = new ArrayList<>();
+            for (Innertube.Item it : Innertube.related(videoId, limit)) {
+                out.add(fromItem(it));
+            }
+            return out.isEmpty() ? null : out;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // Pre-resolve stream URLs for the top visible cards so a tap plays
+    // instantly. Bounded (2 threads), Innertube only (no yt-dlp spawn).
+    private static final ExecutorService STREAM_PREFETCH =
+            Executors.newFixedThreadPool(3);
+
+    public static void prefetchStreams(List<Video> videos, int count) {
+        int n = Math.min(count, videos.size());
+        for (int i = 0; i < n; i++) {
+            Video v = videos.get(i);
+            String key = "v:" + v.url();
+            Object[] hit = STREAM_MEM.get(key);
+            if (hit != null
+                    && System.currentTimeMillis() < (Long) hit[0]) continue;
+            STREAM_PREFETCH.execute(() -> {
+                try {
+                    Innertube.Stream st =
+                            Innertube.playerStream(v.videoId, false);
+                    STREAM_MEM.put(key,
+                            new Object[]{st.expiresAtMs, st});
+                } catch (Exception ignored) {}
+            });
         }
     }
 

@@ -9,6 +9,7 @@ import android.content.ComponentName;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -21,7 +22,9 @@ import android.os.Looper;
 import android.provider.MediaStore;
 import android.text.TextUtils;
 import android.util.Rational;
+import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -31,6 +34,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -60,6 +64,7 @@ import java.util.concurrent.Executors;
 public class WatchActivity extends Activity {
     private static Yt.Video current;
     private static boolean audioOnlyMode = false;
+    private static String localUri = null;
 
     private final ExecutorService bg = Executors.newCachedThreadPool();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -76,13 +81,60 @@ public class WatchActivity extends Activity {
     private Button likeBtn;
     private Button favBtn;
     private LinearLayout relatedBox;
+    private LinearLayout descBox;
+    private LinearLayout commentsBox;
+    private Button qualityBtn;
+    private Button speedBtn;
+    private TextView seekHint;
+    private java.util.List<Innertube.Quality> qualities;
+    private String qualityLabel = "Auto";
+    private float speed = 1f;
+    private long seekAccumMs = 0;
+    private long lastSeekTapAt = 0;
     private boolean inPip = false;
+    private LinearLayout controlsTop;
+    private LinearLayout centerControls;
+    private LinearLayout leftControls;
+    private LinearLayout seekRow;
+    private SeekBar seekBar;
+    private TextView timeCur;
+    private TextView timeDur;
+    private boolean scrubbing = false;
+    private long scrubPreviewMs = 0;
+    private boolean swipeScrubbing = false;
+    private float swipeDownX = 0, swipeDownY = 0;
+    private long swipeStartPosMs = 0;
+    private Runnable hideControlsRunnable;
+    private Button playPauseBtn;
+    private Button prevBtn;
+    private Button nextBtn;
+    private Button subscribeBtn;
+    private ScrollView scrollView;
+    private boolean fullscreen = false;
+    private java.util.List<Yt.Video> relatedList =
+            new java.util.ArrayList<>();
+    private static final java.util.List<Yt.Video> prevStack =
+            new java.util.ArrayList<>();
+    private Runnable sleepRunnable;
+    private int sleepMinutes = 0;
 
     public static void open(Context ctx, Yt.Video video, boolean audioOnly) {
+        localUri = null;
         current = video;
         audioOnlyMode = audioOnly;
         Store.init(ctx);
         Store.addHistory(video);
+        ctx.startActivity(new Intent(ctx, WatchActivity.class));
+    }
+
+    /** Downloaded video from Library: plays offline, no net needed. */
+    public static void openLocal(Context ctx, String uri, String title) {
+        localUri = uri;
+        audioOnlyMode = false;
+        Yt.Video v = new Yt.Video();
+        v.title = title;
+        v.channel = "⬇ Download করা (offline)";
+        current = v;
         ctx.startActivity(new Intent(ctx, WatchActivity.class));
     }
 
@@ -99,6 +151,7 @@ public class WatchActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Store.init(this);
+        Ui.applyNight(Store.nightMode());
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (current == null) {
             finish();
@@ -106,7 +159,11 @@ public class WatchActivity extends Activity {
         }
         buildUi();
         startPlayback();
-        loadRelated();
+        if (localUri == null) {
+            fetchQualities();
+            loadRelated();
+            loadDetails();
+        }
     }
 
     private void buildUi() {
@@ -121,14 +178,24 @@ public class WatchActivity extends Activity {
         playerView = new PlayerView(this);
         playerView.setShowNextButton(false);
         playerView.setShowPreviousButton(false);
+        // Own seek bar below (always draggable). PlayerView's built-in
+        // controller auto-hid and could never come back because the
+        // gesture layer eats the tap that would re-show it — that is
+        // why the seek bar could not be dragged (Mojahid 2026-12-21).
+        playerView.setUseController(false);
         playerWrap.addView(playerView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, w * 9 / 16));
         thumbOverlay = new ImageView(this);
         thumbOverlay.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        thumbOverlay.setClickable(false);
+        thumbOverlay.setFocusable(false);
         playerWrap.addView(thumbOverlay, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, w * 9 / 16));
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
         Img.load(this, v.thumbnail, thumbOverlay);
         spinner = new ProgressBar(this);
+        spinner.setClickable(false);
+        spinner.setFocusable(false);
         FrameLayout.LayoutParams spinLp = new FrameLayout.LayoutParams(
                 dp(52), dp(52));
         spinLp.gravity = Gravity.CENTER;
@@ -140,6 +207,13 @@ public class WatchActivity extends Activity {
         Button lockBtn = smallBtn("🔒 Lock");
         lockBtn.setOnClickListener(x -> setLocked(true));
         topBtns.addView(lockBtn);
+        Button rotateBtn = smallBtn("⛶ Rotate");
+        rotateBtn.setOnClickListener(x -> toggleFullscreen());
+        LinearLayout.LayoutParams rotLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rotLp.setMargins(dp(8), 0, 0, 0);
+        topBtns.addView(rotateBtn, rotLp);
         Button pipBtn = smallBtn("▣ Floating");
         pipBtn.setOnClickListener(x -> enterPip());
         LinearLayout.LayoutParams pipLp = new LinearLayout.LayoutParams(
@@ -152,7 +226,228 @@ public class WatchActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         topLp.gravity = Gravity.TOP | Gravity.END;
         topLp.setMargins(0, dp(10), dp(10), 0);
-        playerWrap.addView(topBtns, topLp);
+        controlsTop = topBtns;
+        // NOTE: added to playerWrap AFTER the gesture layer below,
+        // otherwise the gesture layer eats Lock/Floating taps.
+
+        // Gesture layer (above player, below buttons; bottom strip left
+        // free so the seek bar can be dragged): double-tap = -/+10s
+        // (repeat taps accumulate 20/30s...), long-press = 2x while held,
+        // single tap = show/hide controls.
+        View gestureLayer = new View(this);
+        GestureDetector detector = new GestureDetector(this,
+                new GestureDetector.SimpleOnGestureListener() {
+                    @Override public boolean onDown(MotionEvent e) {
+                        return true;
+                    }
+                    @Override public boolean onSingleTapConfirmed(
+                            MotionEvent e) {
+                        boolean show = centerControls.getVisibility()
+                                != View.VISIBLE;
+                        setControlsVisible(show);
+                        return true;
+                    }
+                    @Override public boolean onDoubleTap(MotionEvent e) {
+                        if (controller == null) return true;
+                        int width = playerWrap.getWidth();
+                        long now = System.currentTimeMillis();
+                        if (now - lastSeekTapAt > 900) seekAccumMs = 0;
+                        lastSeekTapAt = now;
+                        if (e.getX() < width / 2f) {
+                            seekAccumMs = Math.min(0, seekAccumMs) - 10000;
+                        } else {
+                            seekAccumMs = Math.max(0, seekAccumMs) + 10000;
+                        }
+                        long pos = Math.max(0,
+                                controller.getCurrentPosition()
+                                        + (seekAccumMs > 0 ? 10000 : -10000));
+                        long dur = controller.getDuration();
+                        if (dur > 0) pos = Math.min(pos, dur);
+                        controller.seekTo(pos);
+                        showSeekHint((seekAccumMs > 0 ? "⏩ +" : "⏪ ")
+                                + (seekAccumMs / 1000) + " সেকেন্ড");
+                        return true;
+                    }
+                    @Override public void onLongPress(MotionEvent e) {
+                        if (controller != null) {
+                            controller.setPlaybackSpeed(2f);
+                            showSeekHint("⏩ 2x speed (ধরে রাখুন)");
+                        }
+                    }
+                });
+        gestureLayer.setOnTouchListener((view, e) -> {
+            // Horizontal finger drag on the video = scrub forward/back
+            // with live time preview; release seeks.
+            if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                swipeDownX = e.getX();
+                swipeDownY = e.getY();
+                swipeScrubbing = false;
+                swipeStartPosMs = controller != null
+                        ? controller.getCurrentPosition() : 0;
+            } else if (e.getAction() == MotionEvent.ACTION_MOVE
+                    && controller != null && controller.getDuration() > 0) {
+                float dx = e.getX() - swipeDownX;
+                float dy = e.getY() - swipeDownY;
+                if (!swipeScrubbing && Math.abs(dx) > dp(24)
+                        && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                    swipeScrubbing = true;
+                    scrubbing = true;
+                    cancelHideControls();
+                    setControlsVisible(true);
+                }
+                if (swipeScrubbing) {
+                    long dur = controller.getDuration();
+                    scrubPreviewMs = SeekMath.swipePosition(
+                            swipeStartPosMs, dx, playerWrap.getWidth(), dur);
+                    showScrubPreview(scrubPreviewMs, dur,
+                            scrubPreviewMs - swipeStartPosMs);
+                    return true;
+                }
+            } else if ((e.getAction() == MotionEvent.ACTION_UP
+                    || e.getAction() == MotionEvent.ACTION_CANCEL)
+                    && swipeScrubbing) {
+                swipeScrubbing = false;
+                scrubbing = false;
+                if (controller != null
+                        && e.getAction() == MotionEvent.ACTION_UP) {
+                    controller.seekTo(scrubPreviewMs);
+                }
+                uiHandler.postDelayed(
+                        () -> seekHint.setVisibility(View.GONE), 600);
+                scheduleHideControls();
+                return true;
+            }
+            boolean handled = detector.onTouchEvent(e);
+            if (e.getAction() == MotionEvent.ACTION_UP
+                    || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                if (controller != null
+                        && controller.getPlaybackParameters().speed == 2f
+                        && speed != 2f) {
+                    controller.setPlaybackSpeed(speed);
+                }
+            }
+            return handled;
+        });
+        FrameLayout.LayoutParams gestureLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        gestureLp.bottomMargin = dp(64); // seek bar strip stays free
+        playerWrap.addView(gestureLayer, gestureLp);
+        seekHint = tv("", 16, Ui.TEXT, true);
+        seekHint.setGravity(Gravity.CENTER);
+        seekHint.setBackgroundColor(Color.argb(160, 0, 0, 0));
+        seekHint.setPadding(dp(16), dp(10), dp(16), dp(10));
+        seekHint.setVisibility(View.GONE);
+        seekHint.setClickable(false);
+        seekHint.setFocusable(false);
+        FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.gravity = Gravity.CENTER;
+        playerWrap.addView(seekHint, hintLp);
+
+        // Center controls ABOVE gesture layer: prev / pause / next.
+        centerControls = new LinearLayout(this);
+        centerControls.setOrientation(LinearLayout.HORIZONTAL);
+        centerControls.setGravity(Gravity.CENTER);
+        prevBtn = centerBtn("⏮");
+        prevBtn.setOnClickListener(x -> playPrevious());
+        centerControls.addView(prevBtn);
+        playPauseBtn = centerBtn("⏸");
+        playPauseBtn.setTextSize(30);
+        playPauseBtn.setOnClickListener(x -> togglePlayPause());
+        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(
+                dp(72), dp(72));
+        ppLp.setMargins(dp(28), 0, dp(28), 0);
+        centerControls.addView(playPauseBtn, ppLp);
+        nextBtn = centerBtn("⏭");
+        nextBtn.setOnClickListener(x -> playNext());
+        centerControls.addView(nextBtn);
+        FrameLayout.LayoutParams centerLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        centerLp.gravity = Gravity.CENTER;
+        playerWrap.addView(centerControls, centerLp);
+        // Top buttons last-but-one (above gesture), lock overlay on top.
+        playerWrap.addView(controlsTop, topLp);
+
+        // Quality + speed buttons, top-left over the player.
+        LinearLayout leftBtns = new LinearLayout(this);
+        leftBtns.setOrientation(LinearLayout.HORIZONTAL);
+        qualityBtn = smallBtn("⚙ Auto ▾");
+        qualityBtn.setOnClickListener(x -> showQualityDialog());
+        leftBtns.addView(qualityBtn);
+        speedBtn = smallBtn("1x ▾");
+        speedBtn.setOnClickListener(x -> showSpeedDialog());
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        spLp.setMargins(dp(8), 0, 0, 0);
+        leftBtns.addView(speedBtn, spLp);
+        FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        leftLp.gravity = Gravity.TOP | Gravity.START;
+        leftLp.setMargins(dp(10), dp(10), 0, 0);
+        leftControls = leftBtns;
+        playerWrap.addView(leftBtns, leftLp);
+
+        // Own seek bar: ABOVE gesture layer, bottom strip. Thumb and
+        // track both draggable/tappable; time preview while dragging;
+        // controls stay visible while scrubbing.
+        seekRow = new LinearLayout(this);
+        seekRow.setOrientation(LinearLayout.HORIZONTAL);
+        seekRow.setGravity(Gravity.CENTER_VERTICAL);
+        seekRow.setBackgroundColor(Color.argb(140, 0, 0, 0));
+        seekRow.setPadding(dp(12), 0, dp(12), 0);
+        timeCur = tv("0:00", 12, Ui.TEXT, true);
+        seekRow.addView(timeCur);
+        seekBar = new SeekBar(this);
+        seekBar.setMax(SeekMath.MAX);
+        seekBar.setProgressTintList(android.content.res.ColorStateList
+                .valueOf(Color.parseColor("#ff0033")));
+        seekBar.setThumbTintList(android.content.res.ColorStateList
+                .valueOf(Color.parseColor("#ff0033")));
+        seekBar.setOnSeekBarChangeListener(
+                new SeekBar.OnSeekBarChangeListener() {
+                    @Override public void onProgressChanged(
+                            SeekBar bar, int progress, boolean fromUser) {
+                        if (!fromUser || controller == null) return;
+                        long dur = controller.getDuration();
+                        if (dur <= 0) return;
+                        scrubPreviewMs = SeekMath.positionFor(progress, dur);
+                        showScrubPreview(scrubPreviewMs, dur,
+                                scrubPreviewMs
+                                        - controller.getCurrentPosition());
+                    }
+                    @Override public void onStartTrackingTouch(SeekBar bar) {
+                        scrubbing = true;
+                        cancelHideControls();
+                        setControlsVisible(true);
+                    }
+                    @Override public void onStopTrackingTouch(SeekBar bar) {
+                        scrubbing = false;
+                        if (controller != null
+                                && controller.getDuration() > 0) {
+                            controller.seekTo(scrubPreviewMs);
+                        }
+                        uiHandler.postDelayed(
+                                () -> seekHint.setVisibility(View.GONE), 600);
+                        scheduleHideControls();
+                    }
+                });
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        seekLp.setMargins(dp(8), 0, dp(8), 0);
+        seekRow.addView(seekBar, seekLp);
+        timeDur = tv("0:00", 12, Ui.MUTED, false);
+        seekRow.addView(timeDur);
+        FrameLayout.LayoutParams seekRowLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        seekRowLp.gravity = Gravity.BOTTOM;
+        playerWrap.addView(seekRow, seekRowLp);
+        startSeekTicker();
+        scheduleHideControls();
 
         // Touch-lock overlay: eats touches except Unlock.
         lockOverlay = new FrameLayout(this);
@@ -180,11 +475,14 @@ public class WatchActivity extends Activity {
         unlockLp.setMargins(0, 0, 0, dp(28));
         lockOverlay.addView(unlock, unlockLp);
         playerWrap.addView(lockOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        root.addView(playerWrap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, w * 9 / 16));
 
-        root.addView(playerWrap);
-
         ScrollView scroll = new ScrollView(this);
+        scrollView = scroll;
         LinearLayout page = Ui.column(this);
         page.setPadding(dp(16), dp(14), dp(16), dp(24));
 
@@ -195,6 +493,36 @@ public class WatchActivity extends Activity {
         String sub = YtFormat.subLine(v.channel, v.viewCount, v.timestampSec,
                 System.currentTimeMillis());
         if (!sub.isEmpty()) page.addView(tv(sub, 13, Ui.MUTED, false));
+
+        // Channel row: real logo + name + Subscribe (local follow).
+        LinearLayout chanRow = new LinearLayout(this);
+        chanRow.setOrientation(LinearLayout.HORIZONTAL);
+        chanRow.setGravity(Gravity.CENTER_VERTICAL);
+        chanRow.setPadding(0, dp(12), 0, 0);
+        View chanAvatar = Ui.avatar(this, v.channel, v.avatarUrl, 42);
+        chanAvatar.setClickable(true);
+        chanAvatar.setOnClickListener(x -> ChannelActivity.open(
+                this, v.channelId, v.channel, v.avatarUrl));
+        chanRow.addView(chanAvatar);
+        TextView chanName = tv(v.channel, 15, Ui.TEXT, true);
+        chanName.setPadding(dp(12), 0, dp(8), 0);
+        chanName.setMaxLines(1);
+        chanName.setEllipsize(TextUtils.TruncateAt.END);
+        chanName.setClickable(true);
+        chanName.setOnClickListener(x -> ChannelActivity.open(
+                this, v.channelId, v.channel, v.avatarUrl));
+        chanRow.addView(chanName, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        subscribeBtn = actionBtn(subscribeLabel());
+        subscribeBtn.setOnClickListener(x -> {
+            boolean now = Store.toggleSubscribe(v);
+            subscribeBtn.setText(subscribeLabel());
+            toast(now ? "🔔 " + v.channel + " follow করা হয়েছে — "
+                    + "নতুন ভিডিও সাবস্ক্রিপশন tab-এ আসবে"
+                    : "Follow বন্ধ করা হয়েছে");
+        });
+        chanRow.addView(subscribeBtn);
+        page.addView(chanRow);
 
         statusText = tv(audioOnlyMode
                 ? "🎵 Audio only — phone lock করলেও শোনা যাবে"
@@ -238,10 +566,28 @@ public class WatchActivity extends Activity {
             toast(now ? "Library-তে রাখা হয়েছে" : "Library থেকে সরানো হয়েছে");
         });
         actions2.addView(favBtn);
+        Button later = actionBtn(Store.isWatchLater(v.videoId)
+                ? "⏰ পরে দেখার list-এ আছে" : "⏰ পরে দেখব");
+        later.setOnClickListener(x -> {
+            boolean now = Store.toggleWatchLater(v);
+            later.setText(now ? "⏰ পরে দেখার list-এ আছে" : "⏰ পরে দেখব");
+            toast(now ? "পরে দেখার list-এ রাখা হয়েছে (Library tab)"
+                    : "List থেকে সরানো হয়েছে");
+        });
+        actions2.addView(later, gapLp());
+        Button sleep = actionBtn("🌙 Sleep timer");
+        sleep.setOnClickListener(x -> showSleepDialog());
+        actions2.addView(sleep, gapLp());
         Button dlAudio = actionBtn("↓ MP3/M4A নামান");
         dlAudio.setOnClickListener(x -> download(this, v, true));
-        actions2.addView(dlAudio, gapLp());
+        LinearLayout.LayoutParams dlAudioLp = gapLp();
+        actions2.addView(dlAudio, dlAudioLp);
         page.addView(actions2);
+
+        descBox = Ui.column(this);
+        page.addView(descBox);
+        commentsBox = Ui.column(this);
+        page.addView(commentsBox);
 
         TextView relHead = tv("আরো ভিডিও", 16, Ui.TEXT, true);
         relHead.setPadding(0, dp(20), 0, dp(4));
@@ -298,11 +644,44 @@ public class WatchActivity extends Activity {
         spinner.setVisibility(View.VISIBLE);
         thumbOverlay.setVisibility(View.VISIBLE);
         statusText.setText("ভিডিও আনা হচ্ছে…");
+        // Elapsed seconds: never a silent endless spinner.
+        long startedAt = System.currentTimeMillis();
+        Runnable tick = new Runnable() {
+            @Override public void run() {
+                if (spinner.getVisibility() != View.VISIBLE) return;
+                long sec = (System.currentTimeMillis() - startedAt) / 1000;
+                statusText.setText("ভিডিও আনা হচ্ছে… " + sec + " সেকেন্ড"
+                        + (sec >= 8
+                                ? " — net ধীর হলে একটু সময় লাগতে পারে" : ""));
+                uiHandler.postDelayed(this, 1000);
+            }
+        };
+        uiHandler.postDelayed(tick, 1000);
+        if (localUri != null) {
+            Innertube.Stream local = new Innertube.Stream();
+            local.url = localUri;
+            playStream(local);
+            statusText.setText("⬇ Offline চলছে — net লাগবে না");
+            return;
+        }
         bg.execute(() -> {
             try {
-                String stream = audioOnlyMode
-                        ? Yt.audioStreamUrl(this, v.url())
-                        : Yt.streamUrl(this, v.url());
+                Innertube.Stream stream =
+                        Yt.playStream(this, v.url(), audioOnlyMode);
+                if (Store.dataSaver() && !audioOnlyMode) {
+                    // Data saver: 240p/144p if the video has it.
+                    try {
+                        for (Innertube.Quality q
+                                : Innertube.qualities(v.videoId)) {
+                            if (q.height <= 240) {
+                                stream.url = q.videoUrl;
+                                stream.audioUrl = q.audioUrl;
+                                stream.height = q.height;
+                                break;
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
                 ui(() -> playStream(stream));
             } catch (Exception e) {
                 String raw = String.valueOf(e.getMessage());
@@ -311,21 +690,27 @@ public class WatchActivity extends Activity {
                     statusText.setText(Errors.friendly(raw));
                     new AlertDialog.Builder(this)
                             .setTitle("ভিডিও চলল না")
-                            .setMessage(Errors.friendly(raw))
+                            .setMessage(Errors.friendly(raw) + "\n\nকারণ (Muse-কে পাঠান):\n" + Innertube.lastPlayerLog)
                             .setPositiveButton("আবার চেষ্টা করুন",
                                     (d, w) -> startPlayback())
-                            .setNeutralButton("↓ Download করুন",
+                            .setNeutralButton("🎵 Audio only চালান",
+                                    (d, w) -> {
+                                        audioOnlyMode = true;
+                                        startPlayback();
+                                    })
+                            .setNegativeButton("↓ Download করুন",
                                     (d, w) -> download(this, v, false))
-                            .setNegativeButton("বন্ধ করুন", null)
                             .show();
                 });
             }
         });
     }
 
-    private void playStream(String stream) {
+    private void playStream(Innertube.Stream stream) {
         Yt.Video v = current;
-        PlaybackService.streamUri = stream;
+        PlaybackService.streamUri = stream.url;
+        PlaybackService.audioUri = stream.audioUrl;
+        PlaybackService.isHls = stream.isHls;
         PlaybackService.title = v.title;
         PlaybackService.artist = v.channel;
         PlaybackService.thumb = v.thumbnail;
@@ -358,8 +743,20 @@ public class WatchActivity extends Activity {
                     public void onPlaybackStateChanged(int state) {
                         if (state == Player.STATE_READY) {
                             spinner.setVisibility(View.GONE);
-                            thumbOverlay.setVisibility(View.GONE);
+                            // 🎵 গান mode: big artwork stays on screen.
+                            thumbOverlay.setVisibility(audioOnlyMode
+                                    ? View.VISIBLE : View.GONE);
                         }
+                        updatePlayPauseIcon();
+                        if (state == Player.STATE_ENDED
+                                && Store.autoplayNext() && !locked) {
+                            playNext();
+                        }
+                    }
+
+                    @Override
+                    public void onIsPlayingChanged(boolean isPlaying) {
+                        updatePlayPauseIcon();
                     }
                 });
             } catch (Exception ignored) {}
@@ -370,8 +767,228 @@ public class WatchActivity extends Activity {
         if (controller != null
                 && controller.getPlaybackState() == Player.STATE_READY) {
             spinner.setVisibility(View.GONE);
-            thumbOverlay.setVisibility(View.GONE);
+            thumbOverlay.setVisibility(audioOnlyMode
+                    ? View.VISIBLE : View.GONE);
         }
+    }
+
+    private void showSeekHint(String text) {
+        seekHint.setText(text);
+        seekHint.setVisibility(View.VISIBLE);
+        uiHandler.removeCallbacksAndMessages("hint");
+        uiHandler.postDelayed(() -> seekHint.setVisibility(View.GONE), 800);
+    }
+
+    /** Description (expandable, links + timestamps) + comments. */
+    private void loadDetails() {
+        Yt.Video v = current;
+        bg.execute(() -> {
+            try {
+                Innertube.Details d = Innertube.details(v.videoId);
+                ui(() -> renderDetails(d));
+            } catch (Exception e) {
+                ui(() -> {
+                    if (commentsBox != null) {
+                        commentsBox.removeAllViews();
+                        TextView t = tv("💬 Comment আনা যায়নি — "
+                                + "net ধীর হলে এমন হতে পারে।",
+                                13, Ui.MUTED, false);
+                        t.setPadding(0, dp(16), 0, 0);
+                        commentsBox.addView(t);
+                    }
+                });
+            }
+        });
+    }
+
+    private void renderDetails(Innertube.Details d) {
+        if (descBox == null) return;
+        descBox.removeAllViews();
+        if (d.description != null && !d.description.trim().isEmpty()) {
+            TextView head = tv("📝 বিবরণ", 16, Ui.TEXT, true);
+            head.setPadding(0, dp(20), 0, dp(6));
+            descBox.addView(head);
+            TextView body = tv("", 13, Ui.MUTED, false);
+            body.setText(linkify(d.description.trim()));
+            body.setMovementMethod(
+                    android.text.method.LinkMovementMethod.getInstance());
+            body.setMaxLines(3);
+            body.setEllipsize(TextUtils.TruncateAt.END);
+            descBox.addView(body);
+            Button more = actionBtn("আরো দেখুন ▾");
+            more.setOnClickListener(x -> {
+                boolean collapsed = body.getMaxLines() == 3;
+                body.setMaxLines(collapsed ? Integer.MAX_VALUE : 3);
+                more.setText(collapsed ? "কম দেখুন ▴" : "আরো দেখুন ▾");
+            });
+            LinearLayout.LayoutParams mlp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            mlp.setMargins(0, dp(8), 0, 0);
+            descBox.addView(more, mlp);
+        }
+        commentsBox.removeAllViews();
+        TextView chead = tv("💬 Comment", 16, Ui.TEXT, true);
+        chead.setPadding(0, dp(20), 0, dp(8));
+        commentsBox.addView(chead);
+        if (d.comments.isEmpty()) {
+            commentsBox.addView(tv("Comment পাওয়া যায়নি — এই ভিডিওতে "
+                    + "comment বন্ধ থাকতে পারে।", 13, Ui.MUTED, false));
+            return;
+        }
+        for (Innertube.Comment c : d.comments) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(0, dp(8), 0, dp(8));
+            row.addView(Ui.avatar(this, c.author, c.avatarUrl, 36));
+            LinearLayout texts = Ui.column(this);
+            texts.setPadding(dp(10), 0, 0, 0);
+            texts.addView(tv(c.author + (c.time.isEmpty()
+                    ? "" : "  •  " + c.time), 12, Ui.MUTED, true));
+            texts.addView(tv(c.text, 14, Ui.TEXT, false));
+            if (!c.likes.isEmpty() && !"0".equals(c.likes)) {
+                texts.addView(tv("👍 " + c.likes, 12, Ui.MUTED, false));
+            }
+            row.addView(texts, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            commentsBox.addView(row);
+        }
+    }
+
+    /** URLs open in browser; timestamps (1:23 / 1:02:03) seek. */
+    private CharSequence linkify(String text) {
+        android.text.SpannableString span =
+                new android.text.SpannableString(text);
+        java.util.regex.Matcher url = java.util.regex.Pattern
+                .compile("https?://[^\\s]+").matcher(text);
+        while (url.find()) {
+            span.setSpan(new android.text.style.URLSpan(url.group()),
+                    url.start(), url.end(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        java.util.regex.Matcher ts = java.util.regex.Pattern
+                .compile("(?<![0-9:])(?:(\\d+):)?([0-5]?\\d):([0-5]\\d)(?![0-9:])")
+                .matcher(text);
+        while (ts.find()) {
+            long sec = (ts.group(1) == null ? 0
+                    : Long.parseLong(ts.group(1)) * 3600)
+                    + Long.parseLong(ts.group(2)) * 60
+                    + Long.parseLong(ts.group(3));
+            final long seekMs = sec * 1000;
+            span.setSpan(new android.text.style.ClickableSpan() {
+                @Override public void onClick(View widget) {
+                    if (controller != null) controller.seekTo(seekMs);
+                }
+            }, ts.start(), ts.end(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return span;
+    }
+
+    private void fetchQualities() {
+        Yt.Video v = current;
+        bg.execute(() -> {
+            try {
+                java.util.List<Innertube.Quality> qs =
+                        Innertube.qualities(v.videoId);
+                ui(() -> {
+                    qualities = qs;
+                    if (!qs.isEmpty() && "Auto".equals(qualityLabel)) {
+                        int autoH = 0;
+                        for (Innertube.Quality q : qs) {
+                            if (q.height == 360) { autoH = 360; break; }
+                        }
+                        if (autoH == 0) {
+                            for (Innertube.Quality q : qs) {
+                                if (q.height <= 480) {
+                                    autoH = q.height; break;
+                                }
+                            }
+                        }
+                        if (autoH == 0) autoH = qs.get(qs.size() - 1).height;
+                        qualityBtn.setText("⚙ Auto " + autoH + "p ▾");
+                    }
+                });
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void showQualityDialog() {
+        if (qualities == null || qualities.isEmpty()) {
+            toast("Quality list আনা হচ্ছে… একটু পরে আবার চাপুন");
+            fetchQualities();
+            return;
+        }
+        String[] labels = new String[qualities.size() + 1];
+        labels[0] = "Auto (360p থেকে শুরু, net ভালো হলে বাড়বে)";
+        for (int i = 0; i < qualities.size(); i++) {
+            labels[i + 1] = qualities.get(i).label;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Quality বাছুন (YouTube-এ যা আছে)")
+                .setItems(labels, (d, which) -> {
+                    if (which == 0) {
+                        qualityLabel = "Auto";
+                        qualityBtn.setText("⚙ Auto ▾");
+                        startPlayback();
+                    } else {
+                        Innertube.Quality q = qualities.get(which - 1);
+                        qualityLabel = q.label;
+                        qualityBtn.setText("⚙ " + q.label + " ▾");
+                        playQuality(q);
+                    }
+                })
+                .show();
+    }
+
+    private void playQuality(Innertube.Quality q) {
+        Yt.Video v = current;
+        long pos = controller != null ? controller.getCurrentPosition()
+                : Store.resumeMs(v.videoId);
+        PlaybackService.streamUri = q.videoUrl;
+        PlaybackService.audioUri = q.audioUrl;
+        PlaybackService.title = v.title;
+        PlaybackService.artist = v.channel;
+        PlaybackService.thumb = v.thumbnail;
+        PlaybackService.startPositionMs = pos;
+        Intent svc = new Intent(this, PlaybackService.class)
+                .setAction("LOAD");
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
+        else startService(svc);
+        connectController();
+        spinner.setVisibility(View.VISIBLE);
+        statusText.setText("⚙ " + q.label + " quality-তে বদলানো হচ্ছে…");
+    }
+
+    private void showSpeedDialog() {
+        float[] speeds = {0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f,
+                2f, 2.5f, 3f};
+        String[] labels = {"0.25x", "0.5x", "0.75x", "1x (স্বাভাবিক)",
+                "1.25x", "1.5x", "1.75x", "2x", "2.5x", "3x",
+                "⏩ ৩০ সেকেন্ড টানুন", "⏩ ১ মিনিট টানুন",
+                "⏩ ৫ মিনিট টানুন", "⏪ ৩০ সেকেন্ড পিছনে"};
+        new AlertDialog.Builder(this)
+                .setTitle("Speed / টানা")
+                .setItems(labels, (d, which) -> {
+                    if (controller == null) return;
+                    if (which < speeds.length) {
+                        speed = speeds[which];
+                        controller.setPlaybackSpeed(speed);
+                        speedBtn.setText(labels[which]
+                                .replace(" (স্বাভাবিক)", "") + " ▾");
+                    } else {
+                        long jump = which == 10 ? 30000
+                                : which == 11 ? 60000
+                                : which == 12 ? 300000 : -30000;
+                        long pos = Math.max(0,
+                                controller.getCurrentPosition() + jump);
+                        long dur = controller.getDuration();
+                        if (dur > 0) pos = Math.min(pos, dur);
+                        controller.seekTo(pos);
+                    }
+                })
+                .show();
     }
 
     private void loadRelated() {
@@ -382,6 +999,11 @@ public class WatchActivity extends Activity {
         if (cached != null) renderRelated(cached, v.videoId);
         bg.execute(() -> {
             try {
+                List<Yt.Video> rel = Yt.related(v.videoId, 10);
+                if (rel != null && !rel.isEmpty()) {
+                    ui(() -> renderRelated(rel, v.videoId));
+                    return;
+                }
                 List<Yt.Video> results = Yt.search(this, query, 10);
                 ui(() -> renderRelated(results, v.videoId));
             } catch (Exception ignored) {}
@@ -390,6 +1012,12 @@ public class WatchActivity extends Activity {
 
     private void renderRelated(List<Yt.Video> results, String excludeId) {
         if (relatedBox == null) return;
+        relatedList = new java.util.ArrayList<>();
+        for (Yt.Video r : results) {
+            if (!r.videoId.equals(excludeId)) relatedList.add(r);
+        }
+        Yt.prefetchStreams(relatedList, 3);
+        updatePlayPauseIcon();
         relatedBox.removeAllViews();
         // Reuse MainActivity's card builder via a lightweight copy:
         // related rows are compact (thumb left, texts right).
@@ -405,10 +1033,7 @@ public class WatchActivity extends Activity {
         row.setPadding(dp(16), dp(8), dp(16), dp(8));
         row.setClickable(true);
         row.setOnClickListener(x -> {
-            saveResume();
-            current = r;
-            Store.addHistory(r);
-            recreate();
+            navigateTo(r, true);
         });
         FrameLayout thumbWrap = new FrameLayout(this);
         ImageView thumb = new ImageView(this);
@@ -444,7 +1069,207 @@ public class WatchActivity extends Activity {
         }
         row.addView(texts, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(
+                dp(36), dp(36));
+        avLp.setMargins(dp(8), 0, 0, 0);
+        row.addView(Ui.avatar(this, r.channel, r.avatarUrl, 36), avLp);
         return row;
+    }
+
+    private Button centerBtn(String text) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(24);
+        b.setTextColor(Ui.TEXT);
+        b.setAllCaps(false);
+        b.setBackground(Ui.rounded(this, Color.argb(150, 0, 0, 0), 99));
+        b.setPadding(0, 0, 0, 0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                dp(56), dp(56));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void setControlsVisible(boolean show) {
+        int vis = show ? View.VISIBLE : View.GONE;
+        centerControls.setVisibility(vis);
+        controlsTop.setVisibility(vis);
+        if (leftControls != null) leftControls.setVisibility(vis);
+        if (seekRow != null) seekRow.setVisibility(vis);
+        updatePlayPauseIcon();
+        if (show && !scrubbing) scheduleHideControls();
+        else cancelHideControls();
+    }
+
+    private void cancelHideControls() {
+        if (hideControlsRunnable != null) {
+            uiHandler.removeCallbacks(hideControlsRunnable);
+            hideControlsRunnable = null;
+        }
+    }
+
+    private void scheduleHideControls() {
+        cancelHideControls();
+        hideControlsRunnable = () -> {
+            if (!scrubbing && !locked && controller != null
+                    && controller.isPlaying()) {
+                setControlsVisible(false);
+            }
+        };
+        uiHandler.postDelayed(hideControlsRunnable, 4000);
+    }
+
+    private void showScrubPreview(long posMs, long durMs, long deltaMs) {
+        timeCur.setText(SeekMath.fmtTime(posMs));
+        timeDur.setText(SeekMath.fmtTime(durMs));
+        if (seekBar != null) {
+            seekBar.setProgress(SeekMath.progressFor(posMs, durMs));
+        }
+        seekHint.setText((deltaMs >= 0 ? "⏩ " : "⏪ ")
+                + SeekMath.fmtTime(posMs) + " / "
+                + SeekMath.fmtTime(durMs)
+                + "  (" + SeekMath.fmtDelta(deltaMs) + ")");
+        seekHint.setVisibility(View.VISIBLE);
+        uiHandler.removeCallbacksAndMessages("hint");
+    }
+
+    private void startSeekTicker() {
+        Runnable tick = new Runnable() {
+            @Override public void run() {
+                if (controller != null && !scrubbing) {
+                    long dur = controller.getDuration();
+                    long pos = controller.getCurrentPosition();
+                    if (dur > 0 && seekBar != null) {
+                        seekBar.setProgress(
+                                SeekMath.progressFor(pos, dur));
+                        timeCur.setText(SeekMath.fmtTime(pos));
+                        timeDur.setText(SeekMath.fmtTime(dur));
+                    }
+                }
+                uiHandler.postDelayed(this, 500);
+            }
+        };
+        uiHandler.postDelayed(tick, 500);
+    }
+
+    private void updatePlayPauseIcon() {
+        if (playPauseBtn == null) return;
+        boolean playing = controller != null && controller.isPlaying();
+        playPauseBtn.setText(playing ? "⏸" : "▶");
+        prevBtn.setAlpha(prevStack.isEmpty() ? 0.35f : 1f);
+        nextBtn.setAlpha(relatedList.isEmpty() ? 0.35f : 1f);
+    }
+
+    private void togglePlayPause() {
+        if (controller == null) {
+            toast("ভিডিও এখনো আসছে…");
+            return;
+        }
+        if (controller.isPlaying()) controller.pause();
+        else controller.play();
+        updatePlayPauseIcon();
+    }
+
+    private String subscribeLabel() {
+        return Store.isSubscribed(current.channelId, current.channel)
+                ? "🔔 Following" : "Subscribe";
+    }
+
+    private void navigateTo(Yt.Video next, boolean pushPrev) {
+        saveResume();
+        if (pushPrev && current != null
+                && !current.videoId.equals(next.videoId)) {
+            prevStack.removeIf(x -> x.videoId.equals(current.videoId));
+            prevStack.add(current);
+            while (prevStack.size() > 20) prevStack.remove(0);
+        }
+        current = next;
+        Store.addHistory(next);
+        recreate();
+    }
+
+    private void playNext() {
+        // Watch-later queue first, then related.
+        java.util.List<Yt.Video> later = Store.watchLater();
+        for (Yt.Video v : later) {
+            if (!v.videoId.equals(current.videoId)) {
+                Store.removeWatchLater(current.videoId);
+                toast("⏭ পরের ভিডিও: " + v.title);
+                navigateTo(v, true);
+                return;
+            }
+        }
+        if (!relatedList.isEmpty()) {
+            toast("⏭ পরের ভিডিও চলছে");
+            navigateTo(relatedList.get(0), true);
+        } else {
+            toast("পরের ভিডিও এখনো আসেনি — একটু পরে আবার চাপুন");
+            loadRelated();
+        }
+    }
+
+    private void playPrevious() {
+        if (prevStack.isEmpty()) {
+            toast("আগের ভিডিও নেই");
+            return;
+        }
+        Yt.Video prev = prevStack.remove(prevStack.size() - 1);
+        navigateTo(prev, false);
+    }
+
+    private void toggleFullscreen() {
+        fullscreen = !fullscreen;
+        if (fullscreen) {
+            setRequestedOrientation(
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            scrollView.setVisibility(View.GONE);
+            playerWrap.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            getWindow().addFlags(
+                    WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        } else {
+            setRequestedOrientation(
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            scrollView.setVisibility(View.VISIBLE);
+            int w = getResources().getDisplayMetrics().widthPixels;
+            playerWrap.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, w * 9 / 16));
+            getWindow().clearFlags(
+                    WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        }
+        setControlsVisible(true);
+    }
+
+    private void showSleepDialog() {
+        String[] labels = {"বন্ধ", "১৫ মিনিট", "৩০ মিনিট", "৬০ মিনিট"};
+        new AlertDialog.Builder(this)
+                .setTitle("🌙 Sleep timer — সময় হলে নিজে বন্ধ হবে")
+                .setItems(labels, (d, which) -> {
+                    if (sleepRunnable != null) {
+                        uiHandler.removeCallbacks(sleepRunnable);
+                    }
+                    sleepMinutes = which == 1 ? 15 : which == 2 ? 30
+                            : which == 3 ? 60 : 0;
+                    if (sleepMinutes == 0) {
+                        toast("Sleep timer বন্ধ");
+                        return;
+                    }
+                    toast("🌙 " + sleepMinutes
+                            + " মিনিট পর ভিডিও নিজে বন্ধ হবে");
+                    sleepRunnable = () -> {
+                        if (controller != null) controller.pause();
+                        updatePlayPauseIcon();
+                        toast("🌙 Sleep timer: ভিডিও বন্ধ করা হয়েছে");
+                    };
+                    uiHandler.postDelayed(sleepRunnable,
+                            sleepMinutes * 60L * 1000);
+                })
+                .show();
     }
 
     // ---------------- lock / PiP / lifecycle ----------------
@@ -507,6 +1332,7 @@ public class WatchActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null);
         saveResume();
         if (controllerFuture != null) {
             MediaController.releaseFuture(controllerFuture);
@@ -518,6 +1344,10 @@ public class WatchActivity extends Activity {
     public void onBackPressed() {
         if (locked) {
             toast("আগে 🔓 Unlock চাপুন");
+            return;
+        }
+        if (fullscreen) {
+            toggleFullscreen();
             return;
         }
         super.onBackPressed();

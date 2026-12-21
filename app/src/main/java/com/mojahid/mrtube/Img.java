@@ -31,10 +31,10 @@ final class Img {
             new java.util.LinkedHashMap<String, Bitmap>(64, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, Bitmap> e) {
-                    return size() > 64;
+                    return size() > 96;
                 }
             };
-    private static final ExecutorService BG = Executors.newFixedThreadPool(4);
+    private static final ExecutorService BG = Executors.newFixedThreadPool(6);
     private static final Handler UI = new Handler(Looper.getMainLooper());
 
     static void load(Context ctx, String url, ImageView into) {
@@ -56,6 +56,46 @@ final class Img {
                 if (url.equals(into.getTag())) into.setImageBitmap(bmp);
             });
         });
+    }
+
+    /** Round channel logo; initial-letter fallback stays if it fails. */
+    static void loadCircle(Context ctx, String url, ImageView into) {
+        if (url == null || url.isEmpty()) return;
+        into.setTag(url);
+        synchronized (MEM) {
+            Bitmap hit = MEM.get("c:" + url);
+            if (hit != null) { into.setImageBitmap(hit); return; }
+        }
+        Context app = ctx.getApplicationContext();
+        BG.execute(() -> {
+            Bitmap bmp = loadBlocking(app, url);
+            if (bmp == null) return;
+            Bitmap circle = circleCrop(bmp);
+            synchronized (MEM) { MEM.put("c:" + url, circle); }
+            UI.post(() -> {
+                if (url.equals(into.getTag())) into.setImageBitmap(circle);
+            });
+        });
+    }
+
+    static Bitmap circleCrop(Bitmap src) {
+        int size = Math.min(src.getWidth(), src.getHeight());
+        Bitmap out = Bitmap.createBitmap(size, size,
+                Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas canvas = new android.graphics.Canvas(out);
+        android.graphics.Paint paint = new android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG);
+        android.graphics.Path path = new android.graphics.Path();
+        path.addCircle(size / 2f, size / 2f, size / 2f,
+                android.graphics.Path.Direction.CW);
+        canvas.clipPath(path);
+        canvas.drawBitmap(src, new android.graphics.Rect(
+                (src.getWidth() - size) / 2,
+                (src.getHeight() - size) / 2,
+                (src.getWidth() + size) / 2,
+                (src.getHeight() + size) / 2),
+                new android.graphics.Rect(0, 0, size, size), paint);
+        return out;
     }
 
     private static Bitmap loadBlocking(Context ctx, String url) {

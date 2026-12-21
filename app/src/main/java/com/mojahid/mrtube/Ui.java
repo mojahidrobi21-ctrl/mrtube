@@ -12,11 +12,11 @@ import android.widget.TextView;
 final class Ui {
     private Ui() {}
 
-    static final int BG = Color.parseColor("#0f0f0f");
-    static final int CHIP = Color.parseColor("#272727");
-    static final int CARD = Color.parseColor("#1c1c1c");
-    static final int TEXT = Color.WHITE;
-    static final int MUTED = Color.parseColor("#aaaaaa");
+    static int BG = Color.parseColor("#0f0f0f");
+    static int CHIP = Color.parseColor("#272727");
+    static int CARD = Color.parseColor("#1c1c1c");
+    static int TEXT = Color.WHITE;
+    static int MUTED = Color.parseColor("#aaaaaa");
     static final int VIOLET = Color.parseColor("#7c3aed");
     static final int CYAN = Color.parseColor("#06b6d4");
     static final int LIME = Color.parseColor("#a3e635");
@@ -27,6 +27,15 @@ final class Ui {
             Color.parseColor("#7c3aed"), Color.parseColor("#0891b2"),
             Color.parseColor("#db2777"), Color.parseColor("#ea580c"),
             Color.parseColor("#16a34a"), Color.parseColor("#2563eb")};
+
+    /** 🌙 Night eye-comfort: extra dark + soft text (আমি tab toggle). */
+    static void applyNight(boolean on) {
+        BG = Color.parseColor(on ? "#000000" : "#0f0f0f");
+        CHIP = Color.parseColor(on ? "#161616" : "#272727");
+        CARD = Color.parseColor(on ? "#101010" : "#1c1c1c");
+        TEXT = Color.parseColor(on ? "#e8e2d5" : "#ffffff");
+        MUTED = Color.parseColor(on ? "#9a958a" : "#aaaaaa");
+    }
 
     static int dp(Context ctx, int v) {
         return (int) (v * ctx.getResources().getDisplayMetrics().density);
@@ -73,6 +82,28 @@ final class Ui {
         LinearLayout l = new LinearLayout(ctx);
         l.setOrientation(LinearLayout.VERTICAL);
         return l;
+    }
+
+    /**
+     * Round channel logo: real logo image on top, initial letter
+     * underneath as fallback only while loading / if fetch fails.
+     */
+    static android.widget.FrameLayout avatar(Context ctx, String channel,
+                                             String avatarUrl, int sizeDp) {
+        android.widget.FrameLayout wrap = new android.widget.FrameLayout(ctx);
+        TextView initial = tv(ctx, YtFormat.channelInitial(channel), 17,
+                TEXT, true);
+        initial.setGravity(android.view.Gravity.CENTER);
+        initial.setBackground(rounded(ctx,
+                AVATAR_COLORS[YtFormat.channelColorIndex(channel)], 99));
+        wrap.addView(initial, new android.widget.FrameLayout.LayoutParams(
+                dp(ctx, sizeDp), dp(ctx, sizeDp)));
+        android.widget.ImageView img = new android.widget.ImageView(ctx);
+        img.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        wrap.addView(img, new android.widget.FrameLayout.LayoutParams(
+                dp(ctx, sizeDp), dp(ctx, sizeDp)));
+        Img.loadCircle(ctx, avatarUrl, img);
+        return wrap;
     }
 
     /** 3725 -> "1:02:05", 245 -> "4:05". */

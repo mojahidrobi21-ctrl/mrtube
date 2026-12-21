@@ -50,9 +50,103 @@ public final class Store {
         prefs.edit().putLong("engine_updated_at", t).apply();
     }
 
-    // ---- video lists (history / favorites) ----
+    public static boolean dataSaver() {
+        return prefs.getBoolean("data_saver", false);
+    }
+    public static void setDataSaver(boolean on) {
+        prefs.edit().putBoolean("data_saver", on).apply();
+    }
+    public static boolean autoplayNext() {
+        return prefs.getBoolean("autoplay_next", true);
+    }
+    public static void setAutoplayNext(boolean on) {
+        prefs.edit().putBoolean("autoplay_next", on).apply();
+    }
+    public static boolean nightMode() {
+        return prefs.getBoolean("night_eye", false);
+    }
+    public static void setNightMode(boolean on) {
+        prefs.edit().putBoolean("night_eye", on).apply();
+    }
+
+    // ---- subscriptions (local follow, no Gmail needed) ----
+    public static class Channel {
+        public String id = "", name = "", avatarUrl = "";
+    }
+    public static List<Channel> subscriptions() {
+        List<Channel> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(
+                    prefs.getString("subscriptions", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                Channel c = new Channel();
+                c.id = o.optString("id", "");
+                c.name = o.optString("name", "");
+                c.avatarUrl = o.optString("avatar", "");
+                if (!c.name.isEmpty()) out.add(c);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+    public static boolean isSubscribed(String channelId, String name) {
+        for (Channel c : subscriptions()) {
+            if (!channelId.isEmpty() && channelId.equals(c.id)) return true;
+            if (channelId.isEmpty() && name.equalsIgnoreCase(c.name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    /** Returns new state: true = now following. */
+    public static boolean toggleSubscribe(Yt.Video v) {
+        List<Channel> list = subscriptions();
+        boolean exists = list.removeIf(c ->
+                (!v.channelId.isEmpty() && v.channelId.equals(c.id))
+                || (v.channelId.isEmpty()
+                        && v.channel.equalsIgnoreCase(c.name)));
+        if (!exists) {
+            Channel c = new Channel();
+            c.id = v.channelId; c.name = v.channel;
+            c.avatarUrl = v.avatarUrl;
+            list.add(0, c);
+        }
+        JSONArray arr = new JSONArray();
+        for (Channel c : list) {
+            JSONObject o = new JSONObject();
+            try {
+                o.put("id", c.id); o.put("name", c.name);
+                o.put("avatar", c.avatarUrl);
+            } catch (Exception ignored) {}
+            arr.put(o);
+        }
+        prefs.edit().putString("subscriptions", arr.toString()).apply();
+        return !exists;
+    }
+
+    // ---- video lists (history / favorites / watch later) ----
     public static List<Yt.Video> history() { return loadList("history"); }
     public static List<Yt.Video> favorites() { return loadList("favorites"); }
+    public static List<Yt.Video> watchLater() { return loadList("watch_later"); }
+    public static boolean isWatchLater(String videoId) {
+        for (Yt.Video v : watchLater()) {
+            if (v.videoId.equals(videoId)) return true;
+        }
+        return false;
+    }
+    public static boolean toggleWatchLater(Yt.Video v) {
+        List<Yt.Video> list = watchLater();
+        boolean exists = list.removeIf(x -> x.videoId.equals(v.videoId));
+        if (!exists) list.add(0, v);
+        saveList("watch_later", list);
+        return !exists;
+    }
+    public static void removeWatchLater(String videoId) {
+        List<Yt.Video> list = watchLater();
+        list.removeIf(x -> x.videoId.equals(videoId));
+        saveList("watch_later", list);
+    }
 
     public static void addHistory(Yt.Video v) {
         List<Yt.Video> list = history();
