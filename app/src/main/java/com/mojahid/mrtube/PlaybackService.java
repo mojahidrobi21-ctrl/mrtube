@@ -29,29 +29,63 @@ public class PlaybackService extends MediaSessionService {
     public static volatile String artist = "";
     public static volatile String thumb = "";
     public static volatile long startPositionMs = 0;
+    // Mini player (swipe-down from watch page): MainActivity shows
+    // this video in a bottom bar while playback continues here.
+    public static volatile boolean miniActive = false;
+    public static volatile Yt.Video miniVideo = null;
+    public static volatile boolean miniAudioOnly = false;
 
     private ExoPlayer player;
     private MediaSession session;
+    private static volatile PlaybackService instance;
+
+    /** v2.6: opening a new video stops the old mini/PiP stream
+     *  downloading at once — at 42KB/s it was eating half the
+     *  bandwidth while the new video tried to start. */
+    public static void stopForNewVideo() {
+        miniActive = false;
+        PlaybackService s = instance;
+        if (s != null && s.player != null) {
+            try {
+                s.player.pause();
+                s.player.clearMediaItems();
+            } catch (Exception ignored) {}
+        }
+    }
 
     @Override
     public void onCreate() {
         super.onCreate();
-        // Fast start on slow mobile data: play after a small buffer.
+        instance = this;
+        // Low/fluctuating net: start after a small buffer, then
+        // buffer far ahead whenever speed bursts (up to 2 min /
+        // ~60MB) so dips don't stall playback.
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 50_000, 800, 2_000)
+                .setBufferDurationsMs(15_000, 120_000, 500, 1_500)
+                .setTargetBufferBytes(60 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
-        // ABR: assume slow net first (360p), upgrade as bandwidth proves.
+        // v2.1: NO 720p cap. The old setMaxVideoSize(1280,720)
+        // made manual 1080p/1440p/4K tracks unselectable, so
+        // quality change appeared to do nothing / reverted low.
+        // Manual stream is a single format; allow up to 4K.
         androidx.media3.exoplayer.trackselection.DefaultTrackSelector
                 selector = new androidx.media3.exoplayer.trackselection
                         .DefaultTrackSelector(this);
         selector.setParameters(selector.buildUponParameters()
-                .setMaxVideoSize(1280, 720));
+                .setMaxVideoSize(3840, 2160)
+                .setMaxVideoBitrate(Integer.MAX_VALUE)
+                // H.264 first: VP9/AV1 without hardware decode
+                // renders black with audio on many phones.
+                .setPreferredVideoMimeTypes(
+                        androidx.media3.common.MimeTypes.VIDEO_H264,
+                        androidx.media3.common.MimeTypes.VIDEO_VP9,
+                        androidx.media3.common.MimeTypes.VIDEO_AV1));
         player = new ExoPlayer.Builder(this)
                 .setTrackSelector(selector)
                 .setBandwidthMeter(new androidx.media3.exoplayer.upstream
                         .DefaultBandwidthMeter.Builder(this)
-                        .setInitialBitrateEstimate(500_000).build())
+                        .setInitialBitrateEstimate(2_500_000).build())
                 .setLoadControl(loadControl)
                 .setAudioAttributes(AudioAttributes.DEFAULT, true)
                 .setHandleAudioBecomingNoisy(true)
@@ -125,6 +159,7 @@ public class PlaybackService extends MediaSessionService {
 
     @Override
     public void onDestroy() {
+        if (instance == this) instance = null;
         if (session != null) {
             session.release();
             session = null;

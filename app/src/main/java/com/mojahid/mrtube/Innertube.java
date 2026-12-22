@@ -52,7 +52,153 @@ public final class Innertube {
     /** Per-client result of the last player attempt (copyable proof). */
     public static volatile String lastPlayerLog = "(এখনো চেষ্টা হয়নি)";
 
+    /** Bengali retry status for the UI (round 2/3 etc.). */
+    public interface RetryListener { void onRetry(String msg); }
+
+    /** DNS / connect / timeout failures worth retrying (not login/403). */
+    static boolean isNetworkError(String msg) {
+        if (msg == null) return false;
+        String e = msg.toLowerCase(java.util.Locale.US);
+        return e.contains("unable to resolve host")
+                || e.contains("unknownhost")
+                || e.contains("no address associated")
+                || e.contains("connectexception")
+                || e.contains("failed to connect")
+                || e.contains("connection refused")
+                || e.contains("connection reset")
+                || e.contains("network is unreachable")
+                || e.contains("sockettimeout")
+                || e.contains("timed out") || e.contains("timeout")
+                || e.contains("eofexception");
+    }
+
     private static volatile String visitorData = "";
+
+    // Hardware codec support (set from WatchActivity onCreate).
+    // VP9/AV1 without a hardware decoder = black screen with audio
+    // on many phones (Mojahid 2026-12-21 22:04: 360p switch, black
+    // video area, everything else visible). Default false = safe:
+    // prefer H.264/avc, which every phone decodes in hardware.
+    /** Low-network mode: start 144p/240p instead of 360p. */
+    static volatile boolean preferLow = false;
+    /** v2.3: height the current network can carry at start
+     *  (Store.networkTargetHeight). Initial stream picks the
+     *  closest height at or below this, never above it when a
+     *  lower real format exists. */
+    static volatile int initialTargetHeight = 360;
+
+    private static int heightScore(int h) {
+        int target = preferLow
+                ? Math.min(initialTargetHeight, 240)
+                : initialTargetHeight;
+        if (h <= 0) return 0;
+        if (h <= target) return 5000 - (target - h) * 4;
+        return 5000 - (h - target) * 20;
+    }
+    static volatile boolean hwVp9 = false;
+    static volatile boolean hwAv1 = false;
+    // H.264 assumed until detection runs (every Android phone has a
+    // hardware AVC decoder); detection below sets the real value.
+    static volatile boolean hwAvc = true;
+    // Max hardware-decoded size per codec (0 = unknown / no limit
+    // reported). v2.2: a format is only OFFERED if this phone's
+    // hardware decoder supports its codec AND size — Mojahid:
+    // "সাপোর্ট যতটুকু থাকবে, ততটুকু format দিতে হবে।"
+    static volatile int maxAvcW = 0, maxAvcH = 0;
+    static volatile int maxVp9W = 0, maxVp9H = 0;
+    static volatile int maxAv1W = 0, maxAv1H = 0;
+
+    static void setCodecSupport(android.content.Context ctx) {
+        try {
+            boolean avc = false, vp9 = false, av1 = false;
+            int aW = 0, aH = 0, vW = 0, vH = 0, oW = 0, oH = 0;
+            android.media.MediaCodecList list = new android.media
+                    .MediaCodecList(android.media.MediaCodecList
+                            .REGULAR_CODECS);
+            for (android.media.MediaCodecInfo info
+                    : list.getCodecInfos()) {
+                if (info.isEncoder()) continue;
+                boolean hw = android.os.Build.VERSION.SDK_INT < 29
+                        || info.isHardwareAccelerated();
+                if (!hw) continue;
+                for (String t : info.getSupportedTypes()) {
+                    int kind = "video/avc".equalsIgnoreCase(t) ? 1
+                            : "video/x-vnd.on2.vp9"
+                                    .equalsIgnoreCase(t) ? 2
+                            : "video/av01".equalsIgnoreCase(t) ? 3 : 0;
+                    if (kind == 0) continue;
+                    int w = 0, h = 0;
+                    try {
+                        android.media.MediaCodecInfo.VideoCapabilities
+                                vc = info.getCapabilitiesForType(t)
+                                        .getVideoCapabilities();
+                        if (vc != null) {
+                            w = vc.getSupportedWidths().getUpper();
+                            h = vc.getSupportedHeights().getUpper();
+                        }
+                    } catch (Exception ignored) {}
+                    if (kind == 1) {
+                        avc = true;
+                        aW = Math.max(aW, w); aH = Math.max(aH, h);
+                    } else if (kind == 2) {
+                        vp9 = true;
+                        vW = Math.max(vW, w); vH = Math.max(vH, h);
+                    } else {
+                        av1 = true;
+                        oW = Math.max(oW, w); oH = Math.max(oH, h);
+                    }
+                }
+            }
+            hwAvc = avc; hwVp9 = vp9; hwAv1 = av1;
+            maxAvcW = aW; maxAvcH = aH;
+            maxVp9W = vW; maxVp9H = vH;
+            maxAv1W = oW; maxAv1H = oH;
+        } catch (Exception ignored) {}
+    }
+
+    /** v2.2 supported-only rule: true only if this phone has a
+     *  hardware decoder for the format's codec (and size, when the
+     *  decoder reports limits). Unsupported formats are hidden
+     *  entirely — never offered with a warning label. */
+    static boolean codecSupported(String mime, int width, int height) {
+        String m = mime == null ? "" : mime.toLowerCase(
+                java.util.Locale.US);
+        boolean ok; int maxW, maxH;
+        if (m.contains("av01")) {
+            ok = hwAv1; maxW = maxAv1W; maxH = maxAv1H;
+        } else if (m.contains("vp9") || m.contains("vp09")
+                || m.contains("webm")) {
+            ok = hwVp9; maxW = maxVp9W; maxH = maxVp9H;
+        } else if (m.contains("avc1") || m.contains("mp4")) {
+            ok = hwAvc; maxW = maxAvcW; maxH = maxAvcH;
+        } else {
+            return false; // unknown video codec: do not offer
+        }
+        if (!ok) return false;
+        if (maxW > 0 && width > maxW) return false;
+        if (maxH > 0 && height > maxH) return false;
+        return true;
+    }
+
+    static boolean codecSupported(String mime) {
+        return codecSupported(mime, 0, 0);
+    }
+
+    /** Codec score: avc1/H.264 strongly first; VP9/AV1 only with
+     *  hardware decoder, otherwise heavily penalised (black screen). */
+    static int codecScore(String mime) {
+        String m = mime == null ? "" : mime.toLowerCase(
+                java.util.Locale.US);
+        int score = 0;
+        if (m.contains("avc1")) score += 1000;
+        if (m.contains("mp4")) score += 200;
+        if (m.contains("vp9") || m.contains("vp09")
+                || m.contains("webm")) {
+            score += hwVp9 ? 100 : -2000;
+        }
+        if (m.contains("av01")) score += hwAv1 ? 100 : -3000;
+        return score;
+    }
 
     // ---------------- clients ----------------
     private static class Client {
@@ -157,10 +303,10 @@ public final class Innertube {
                 mweb, tv, android, ios};
     }
 
-    private static JSONObject post(Client cl, String path, JSONObject body,
-                                   int timeoutMs) throws Exception {
-        body.put("context", cl.context());
-        URL url = new URL("https://www.youtube.com/youtubei/v1/" + path
+    private static JSONObject postOnce(String host, Client cl, String path,
+                                       JSONObject body, int timeoutMs)
+            throws Exception {
+        URL url = new URL("https://" + host + "/youtubei/v1/" + path
                 + "?key=" + cl.key + "&prettyPrint=false");
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setConnectTimeout(timeoutMs);
@@ -193,6 +339,45 @@ public final class Innertube {
                         .optString("visitorData", "");
         if (!vd.isEmpty()) visitorData = vd;
         return json;
+    }
+
+    /**
+     * Primary host www.youtube.com; if DNS/connect fails there, try
+     * youtubei.googleapis.com with the same path/key/payload (the
+     * official apps' API host). Alternate only on network failure,
+     * so the working www path is never disturbed.
+     */
+    private static JSONObject post(Client cl, String path, JSONObject body,
+                                   int timeoutMs) throws Exception {
+        body.put("context", cl.context());
+        try {
+            return postOnce("www.youtube.com", cl, path, body, timeoutMs);
+        } catch (Exception e) {
+            if (!isNetworkError(String.valueOf(e))) throw e;
+            return postOnce("youtubei.googleapis.com", cl, path, body,
+                    timeoutMs);
+        }
+    }
+
+    /** Retry network/DNS failures: 3 rounds, 1s then 2s backoff. */
+    private static JSONObject postRetry(Client cl, String path,
+                                        JSONObject body, int timeoutMs,
+                                        RetryListener listener)
+            throws Exception {
+        Exception last = null;
+        for (int round = 1; round <= 3; round++) {
+            try {
+                return post(cl, path, body, timeoutMs);
+            } catch (Exception e) {
+                last = e;
+                if (round == 3 || !isNetworkError(String.valueOf(e)))
+                    throw e;
+                if (listener != null) listener.onRetry(
+                        "Internet আবার চেষ্টা হচ্ছে… (" + (round + 1) + "/৩)");
+                Thread.sleep(round * 1000L);
+            }
+        }
+        throw last;
     }
 
     // ---------------- search suggestions ----------------
@@ -238,9 +423,15 @@ public final class Innertube {
     /** Search with YouTube filter params (today / most viewed). */
     public static List<Item> search(String query, int limit, String params)
             throws Exception {
+        return search(query, limit, params, null);
+    }
+
+    public static List<Item> search(String query, int limit, String params,
+                                    RetryListener listener)
+            throws Exception {
         JSONObject body = new JSONObject().put("query", query);
         if (params != null && !params.isEmpty()) body.put("params", params);
-        JSONObject json = post(WEB, "search", body, 5000);
+        JSONObject json = postRetry(WEB, "search", body, 5000, listener);
         List<Item> items = parseItems(json, limit);
         if (items.isEmpty()) throw new Exception("innertube search empty");
         return items;
@@ -249,7 +440,7 @@ public final class Innertube {
     public static List<Item> related(String videoId, int limit)
             throws Exception {
         JSONObject body = new JSONObject().put("videoId", videoId);
-        JSONObject json = post(WEB, "next", body, 5000);
+        JSONObject json = postRetry(WEB, "next", body, 5000, null);
         List<Item> items = parseItems(json, limit + 1);
         items.removeIf(i -> i.videoId.equals(videoId));
         if (items.isEmpty()) throw new Exception("innertube next empty");
@@ -894,6 +1085,11 @@ public final class Innertube {
     }
 
     private static Attempt attempt(Client cl, String videoId) {
+        return attempt(cl, videoId, 4000);
+    }
+
+    private static Attempt attempt(Client cl, String videoId,
+                                   int timeoutMs) {
         Attempt a = new Attempt();
         a.client = cl;
         long t0 = System.currentTimeMillis();
@@ -904,7 +1100,7 @@ public final class Innertube {
                             "contentPlaybackContext",
                             new JSONObject().put("html5Preference",
                                     "HTML5_PREF_WANTS")));
-            a.json = post(cl, "player", body, 4000);
+            a.json = post(cl, "player", body, timeoutMs);
             JSONObject ps = a.json.optJSONObject("playabilityStatus");
             JSONObject sd = a.json.optJSONObject("streamingData");
             int prog = 0, adapt = 0;
@@ -946,42 +1142,105 @@ public final class Innertube {
      */
     private static JSONObject playerJson(String videoId, boolean audioOnly)
             throws Exception {
+        return playerJson(videoId, audioOnly, null, true);
+    }
+
+    /**
+     * DNS/connect failure (Mojahid 2026-12-21 21:44: every client
+     * "Unable to resolve host", ALL FAILED in 56ms) must not give up
+     * instantly: re-race up to 3 rounds with 1s/2s backoff, telling
+     * the UI each round. Login/403-style failures do not retry.
+     */
+    private static JSONObject playerJson(String videoId, boolean audioOnly,
+                                         RetryListener listener,
+                                         boolean allowRetry)
+            throws Exception {
+        Exception last = null;
+        for (int round = 1; round <= 3; round++) {
+            long t0 = System.currentTimeMillis();
+            try {
+                return playerRace(videoId, audioOnly);
+            } catch (Exception e) {
+                last = e;
+                long took = System.currentTimeMillis() - t0;
+                // v2.7 ROOT CAUSE of the 29s spinner: a slow race
+                // (waves timing out on ~118KB/s) was retried 3
+                // rounds because the log contained "timeout", so
+                // ~8s x 3 + backoff = ~29s before giving up.
+                // Retry ONLY a fast failure (DNS/connect instant
+                // fail, <2s — the 2026-12-21 case); a race that
+                // already burned seconds throws at once.
+                if (!allowRetry || round == 3 || took > 2000
+                        || !isNetworkError(lastPlayerLog)) throw e;
+                if (listener != null) listener.onRetry(
+                        "Internet আবার চেষ্টা হচ্ছে… (" + (round + 1) + "/৩)");
+                Thread.sleep(round * 500L);
+            }
+        }
+        throw last;
+    }
+
+    private static JSONObject playerRace(String videoId, boolean audioOnly)
+            throws Exception {
         StringBuilder log = new StringBuilder();
         long t0 = System.currentTimeMillis();
         java.util.concurrent.ExecutorService pool =
                 java.util.concurrent.Executors.newFixedThreadPool(4);
         try {
-            for (int wave = 0; wave < 2; wave++) {
-                java.util.List<java.util.concurrent.Future<Attempt>> futs =
-                        new ArrayList<>();
-                for (int i = wave * 4; i < Math.min(wave * 4 + 4,
-                        PLAYER_CLIENTS.length); i++) {
-                    final Client cl = PLAYER_CLIENTS[i];
-                    futs.add(pool.submit(() -> attempt(cl, videoId)));
+            // v2.7: STAGGERED race. v2.6 fired 4 player requests
+            // at once; on Mojahid's ~118KB/s net they split the
+            // bandwidth, all timed out together, wave 2 repeated
+            // it, then 3 retry rounds = 29s (screenshot).
+            // Now VISIONOS (the client that actually serves
+            // direct URLs) goes ALONE first with the full pipe;
+            // the next clients join only if it has not answered
+            // in 1.5s. Hard cap ~6s total.
+            java.util.concurrent.ExecutorCompletionService<Attempt>
+                    ecs = new java.util.concurrent
+                            .ExecutorCompletionService<>(pool);
+            int submitted = 0, finished = 0, next = 0;
+            long deadline = t0 + 6000;
+            Attempt winner = null;
+            while (winner == null) {
+                long now = System.currentTimeMillis();
+                // Stagger: 1 client at 0s, +3 at 1.5s, rest at 3.5s.
+                int want = now - t0 < 1500 ? 1
+                        : now - t0 < 3500 ? 4 : PLAYER_CLIENTS.length;
+                while (next < Math.min(want, PLAYER_CLIENTS.length)) {
+                    final Client cl = PLAYER_CLIENTS[next++];
+                    ecs.submit(() -> attempt(cl, videoId, 3500));
+                    submitted++;
                 }
-                Attempt winner = null;
-                for (java.util.concurrent.Future<Attempt> f : futs) {
-                    try {
-                        Attempt a = f.get(4500,
-                                java.util.concurrent.TimeUnit.MILLISECONDS);
-                        log.append(a.log).append('\n');
-                        if (winner == null && a.json != null
-                                && parsePlayer(a.json, audioOnly) != null) {
-                            winner = a;
-                        }
-                    } catch (Exception e) {
-                        log.append("wave timeout/error: ")
-                                .append(e.getClass().getSimpleName())
-                                .append('\n');
+                if (finished >= submitted
+                        && next >= PLAYER_CLIENTS.length) break;
+                long wait = Math.min(deadline - now,
+                        finished < submitted ? 250 : 1500);
+                if (wait <= 0) break;
+                try {
+                    java.util.concurrent.Future<Attempt> f =
+                            ecs.poll(wait, java.util.concurrent
+                                    .TimeUnit.MILLISECONDS);
+                    if (f == null) continue;
+                    finished++;
+                    Attempt a = f.get();
+                    log.append(a.log).append('\n');
+                    if (a.json != null
+                            && parsePlayer(a.json, audioOnly) != null) {
+                        winner = a;
                     }
+                } catch (Exception e) {
+                    finished++;
+                    log.append("race error: ")
+                            .append(e.getClass().getSimpleName())
+                            .append('\n');
                 }
-                if (winner != null) {
-                    lastPlayerLog = log + "WINNER " + winner.client.name
-                            + " total " + (System.currentTimeMillis() - t0)
-                            + "ms";
-                    winner.json.put("_client", winner.client.name);
-                    return winner.json;
-                }
+            }
+            if (winner != null) {
+                lastPlayerLog = log + "WINNER " + winner.client.name
+                        + " total " + (System.currentTimeMillis() - t0)
+                        + "ms";
+                winner.json.put("_client", winner.client.name);
+                return winner.json;
             }
         } finally {
             pool.shutdownNow();
@@ -998,7 +1257,14 @@ public final class Innertube {
      */
     public static Stream playerStream(String videoId, boolean audioOnly)
             throws Exception {
-        JSONObject json = playerJson(videoId, audioOnly);
+        return playerStream(videoId, audioOnly, null, true);
+    }
+
+    public static Stream playerStream(String videoId, boolean audioOnly,
+                                      RetryListener listener,
+                                      boolean allowRetry) throws Exception {
+        JSONObject json = playerJson(videoId, audioOnly, listener,
+                allowRetry);
         Stream s = parsePlayer(json, audioOnly);
         if (s == null) throw new Exception("no playable stream");
         s.client = json.optString("_client", "");
@@ -1052,20 +1318,27 @@ public final class Innertube {
                 String url = f.optString("url", "");
                 if (url.isEmpty()) continue;
                 int h = f.optInt("height", 0);
-                int score = h == 360 ? 5000 : h == 480 ? 4000
-                        : h == 240 ? 3000 : h == 720 ? 2000
-                        : h > 0 && h < 720 ? 1000 + h : 100;
+                // v2.2: Auto/initial stream never picks a codec
+                // this phone cannot hardware-decode.
+                if (!codecSupported(f.optString("mimeType", ""),
+                        f.optInt("width", 0), h)) continue;
+                int score = heightScore(h)
+                        + codecScore(f.optString("mimeType", ""));
                 if (score > bestScore) {
                     bestScore = score; best = url; bestH = h;
                 }
             }
         }
-        if (best != null) {
-            s.url = best;
-            s.height = bestH;
-            return s;
-        }
-        // 2) Adaptive video <=360p mp4 + merged audio.
+        String progBest = best;
+        int progH = bestH;
+        int target = preferLow
+                ? Math.min(initialTargetHeight, 240)
+                : initialTargetHeight;
+        // 2) Adaptive video + merged audio, up to the network
+        // target. An adaptive height at/below target beats a
+        // progressive height above target (start must match the
+        // network or be lower, Mojahid v2.3).
+        best = null; bestScore = -1; bestH = 0;
         if (ad != null && bestAudio != null) {
             for (int i = 0; i < ad.length(); i++) {
                 JSONObject f = ad.optJSONObject(i);
@@ -1074,19 +1347,43 @@ public final class Innertube {
                 String url = f.optString("url", "");
                 int h = f.optInt("height", 0);
                 if (url.isEmpty() || !mime.startsWith("video/")
-                        || h <= 0 || h > 480) continue;
-                int score = (h == 360 ? 5000 : h == 480 ? 4000 : 1000 + h)
-                        + (mime.contains("mp4") ? 100 : 0);
+                        || h <= 0 || h > Math.max(480, target)) continue;
+                if (!codecSupported(mime, f.optInt("width", 0), h)) {
+                    continue;
+                }
+                int score = heightScore(h) + codecScore(mime);
                 if (score > bestScore) {
                     bestScore = score; best = url; bestH = h;
                 }
             }
-            if (best != null) {
+            // v2.7: a progressive <=360p SINGLE stream starts
+            // faster than adaptive 144/240 (no second audio
+            // stream to buffer/merge) whenever the net target
+            // is 240p+ (~118KB/s carries 360p easily). Only a
+            // 144p-target / data-saver net prefers adaptive low.
+            boolean progStartsFaster = progBest != null
+                    && progH > 0 && progH <= 360
+                    && target >= 240 && !preferLow;
+            if (best != null && !progStartsFaster
+                    && (progBest == null
+                    || (bestH <= target && progH > target)
+                    || (preferLow && bestH <= 240))) {
                 s.url = best;
                 s.audioUrl = bestAudio;
                 s.height = bestH;
                 return s;
             }
+        }
+        if (progBest != null) {
+            s.url = progBest;
+            s.height = progH;
+            return s;
+        }
+        if (best != null) {
+            s.url = best;
+            s.audioUrl = bestAudio;
+            s.height = bestH;
+            return s;
         }
         return null;
     }
@@ -1094,16 +1391,171 @@ public final class Innertube {
     // ---------------- quality list (same resolutions as YouTube) ----------------
     public static class Quality {
         public int height;
+        public int width = 0;
         public int fps;
         public String label = "";
         public String videoUrl = "";
         public String audioUrl = ""; // empty = progressive (audio inside)
         public long expiresAtMs;
+        // v2.0 download sheet
+        public long sizeBytes = 0;      // video (+audio) approx
+        public String mime = "";
+        public boolean muxable = true;  // avc mp4 (+aac) via MediaMuxer
+        public boolean progressive = false;
+    }
+
+    public static class AudioFmt {
+        public String label = "";   // M4A
+        public String url = "";
+        public long sizeBytes = 0;
+        public int bitrate = 0;
+        public long expiresAtMs;
+    }
+
+    public static class DlFormats {
+        public java.util.List<Quality> videos = new ArrayList<>();
+        public java.util.List<AudioFmt> audios = new ArrayList<>();
+        public long expiresAtMs;
+    }
+
+    private static final java.util.Map<String, DlFormats> dlCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Cached download formats if still fresh (instant popup). */
+    public static DlFormats cachedDlFormats(String videoId) {
+        DlFormats f = dlCache.get(videoId);
+        return (f != null && f.expiresAtMs > System.currentTimeMillis())
+                ? f : null;
+    }
+
+    /** All real download formats 144p..4K + audio, with sizes.
+     *  Cached, so the format popup opens instantly on watch page. */
+    public static DlFormats downloadFormats(String videoId,
+                                            RetryListener listener)
+            throws Exception {
+        DlFormats cached = cachedDlFormats(videoId);
+        if (cached != null) return cached;
+        JSONObject json = playerJson(videoId, false, listener, true);
+        DlFormats f = parseDlFormats(json);
+        if (f.videos.isEmpty() && f.audios.isEmpty()) {
+            throw new Exception("no formats");
+        }
+        dlCache.put(videoId, f);
+        return f;
+    }
+
+    static long parseSize(JSONObject f, long durationSec) {
+        try {
+            long cl = Long.parseLong(f.optString("contentLength", "0"));
+            if (cl > 0) return cl;
+        } catch (Exception ignored) {}
+        long br = f.optLong("bitrate", 0);
+        return (br > 0 && durationSec > 0) ? br * durationSec / 8 : 0;
+    }
+
+    static DlFormats parseDlFormats(JSONObject json) {
+        DlFormats out = new DlFormats();
+        JSONObject ps = json.optJSONObject("playabilityStatus");
+        if (ps != null && !"OK".equals(ps.optString("status"))) return out;
+        JSONObject sd = json.optJSONObject("streamingData");
+        if (sd == null) return out;
+        long expiresAt = System.currentTimeMillis()
+                + Math.max(60, sd.optLong("expiresInSeconds", 1500) - 120)
+                        * 1000;
+        out.expiresAtMs = expiresAt;
+        JSONObject vd = json.optJSONObject("videoDetails");
+        long dur = vd == null ? 0 : vd.optLong("lengthSeconds", 0);
+        // Best AAC/M4A audio (mux partner + audio download).
+        String bestAudio = ""; long bestAudioSize = 0; int bestScore = -1;
+        JSONArray ad = sd.optJSONArray("adaptiveFormats");
+        if (ad != null) {
+            for (int i = 0; i < ad.length(); i++) {
+                JSONObject f = ad.optJSONObject(i);
+                if (f == null) continue;
+                String mime = f.optString("mimeType", "");
+                String url = f.optString("url", "");
+                if (!mime.startsWith("audio/") || url.isEmpty()) continue;
+                boolean m4a = mime.contains("mp4");
+                int score = (m4a ? 1000000 : 0)
+                        - Math.abs(f.optInt("bitrate", 0) - 128000) / 1000;
+                if (m4a && score > bestScore) {
+                    bestScore = score; bestAudio = url;
+                    bestAudioSize = parseSize(f, dur);
+                    AudioFmt a = new AudioFmt();
+                    a.label = "M4A"; a.url = url;
+                    a.sizeBytes = bestAudioSize;
+                    a.bitrate = f.optInt("bitrate", 0);
+                    a.expiresAtMs = expiresAt;
+                    out.audios.clear(); out.audios.add(a);
+                }
+            }
+        }
+        java.util.Map<Integer, Quality> byHeight = new java.util.TreeMap<>();
+        java.util.Map<Integer, Integer> scores = new java.util.HashMap<>();
+        collectDl(sd.optJSONArray("formats"), true, bestAudio,
+                bestAudioSize, dur, expiresAt, byHeight, scores);
+        collectDl(ad, false, bestAudio, bestAudioSize, dur, expiresAt,
+                byHeight, scores);
+        out.videos.addAll(byHeight.values());
+        out.videos.sort((a, b) -> b.height - a.height);
+        return out;
+    }
+
+    private static void collectDl(JSONArray arr, boolean progressive,
+            String bestAudio, long bestAudioSize, long dur, long expiresAt,
+            java.util.Map<Integer, Quality> map,
+            java.util.Map<Integer, Integer> scores) {
+        if (arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject f = arr.optJSONObject(i);
+            if (f == null) continue;
+            String mime = f.optString("mimeType", "");
+            String url = f.optString("url", "");
+            int h = f.optInt("height", 0);
+            if (url.isEmpty() || h <= 0 || !mime.startsWith("video/")) {
+                continue;
+            }
+            if (!progressive && bestAudio.isEmpty()) continue;
+            String m = mime.toLowerCase(java.util.Locale.US);
+            // MediaMuxer (no ffmpeg in MRTube) can join avc1/mp4 video
+            // + aac/m4a audio. VP9/AV1 (1440p/4K usually) cannot be
+            // muxed to a Gallery MP4 here -> Downloader handoff.
+            // v2.2: in-app only if muxable here AND this phone
+            // hardware-decodes the codec/size. Otherwise it is a
+            // Downloader-handoff row (shown only if that app is
+            // installed — see Dl sheet), never a fake in-app row.
+            boolean muxable = (progressive
+                    || (m.contains("avc1") && m.contains("mp4")))
+                    && codecSupported(mime, f.optInt("width", 0), h);
+            int score = (muxable ? 5000 : 0) + codecScore(mime)
+                    + (progressive ? 25 : 0)
+                    + Math.min(20, f.optInt("fps", 30) / 3);
+            Integer old = scores.get(h);
+            if (old != null && old >= score) continue;
+            Quality q = new Quality();
+            q.height = h;
+            q.width = f.optInt("width", 0);
+            q.fps = f.optInt("fps", 30);
+            q.label = h + "p" + (q.fps > 30 ? q.fps : "")
+                    + (h >= 2160 ? " 4K" : h >= 1440 ? " 2K" : "");
+            q.videoUrl = url;
+            q.audioUrl = progressive ? "" : bestAudio;
+            q.expiresAtMs = expiresAt;
+            q.mime = mime;
+            q.muxable = muxable;
+            q.progressive = progressive;
+            q.sizeBytes = parseSize(f, dur)
+                    + (progressive ? 0 : bestAudioSize);
+            map.put(h, q);
+            scores.put(h, score);
+        }
     }
 
     /** All playable resolutions for this video, highest first. */
     public static List<Quality> qualities(String videoId) throws Exception {
-        JSONObject json = playerJson(videoId, false);
+        JSONObject json = playerJson(videoId, false, null, false);
+        try { dlCache.put(videoId, parseDlFormats(json)); }
+        catch (Exception ignored) {}
         List<Quality> qs = parseQualities(json);
         if (qs.isEmpty()) throw new Exception("no qualities");
         return qs;
@@ -1165,20 +1617,31 @@ public final class Innertube {
                 continue;
             }
             if (!progressive && bestAudio.isEmpty()) continue;
-            // Prefer mp4/avc (ExoPlayer-safe), progressive over adaptive.
-            int score = (mime.contains("mp4") ? 100 : 0)
-                    + (mime.contains("avc1") ? 50 : 0)
+            // v2.2 supported-only: a height whose codec/size this
+            // phone cannot hardware-decode is not offered at all
+            // (e.g. VP9/AV1 1440p/4K without decoder, VP9-only
+            // 1080p). If another codec at the same height is
+            // supported, that one is collected instead.
+            if (!codecSupported(mime, f.optInt("width", 0), h)) {
+                continue;
+            }
+            // Prefer H.264/avc strongly (hardware decode everywhere).
+            // Progressive over adaptive at the same height/codec.
+            int score = codecScore(mime)
                     + (progressive ? 25 : 0)
                     + Math.min(20, f.optInt("fps", 30) / 3);
             Integer old = scores.get(h);
             if (old != null && old >= score) continue;
             Quality q = new Quality();
             q.height = h;
+            q.width = f.optInt("width", 0);
             q.fps = f.optInt("fps", 30);
             q.label = h + "p" + (q.fps > 30 ? q.fps : "");
             q.videoUrl = url;
             q.audioUrl = progressive ? "" : bestAudio;
             q.expiresAtMs = expiresAt;
+            q.mime = mime;
+            q.progressive = progressive;
             map.put(h, q);
             scores.put(h, score);
         }

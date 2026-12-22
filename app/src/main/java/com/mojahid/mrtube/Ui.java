@@ -15,6 +15,7 @@ final class Ui {
     static int BG = Color.parseColor("#0f0f0f");
     static int CHIP = Color.parseColor("#272727");
     static int CARD = Color.parseColor("#1c1c1c");
+    static int SEARCH_BG = Color.parseColor("#1f1f1f");
     static int TEXT = Color.WHITE;
     static int MUTED = Color.parseColor("#aaaaaa");
     static final int VIOLET = Color.parseColor("#7c3aed");
@@ -31,8 +32,11 @@ final class Ui {
     /** 🌙 Night eye-comfort: extra dark + soft text (আমি tab toggle). */
     static void applyNight(boolean on) {
         BG = Color.parseColor(on ? "#000000" : "#0f0f0f");
-        CHIP = Color.parseColor(on ? "#161616" : "#272727");
-        CARD = Color.parseColor(on ? "#101010" : "#1c1c1c");
+        // Night colours must stay clearly visible on pure black —
+        // #161616 chips/search vanished in Mojahid's screenshot.
+        CHIP = Color.parseColor(on ? "#262626" : "#272727");
+        CARD = Color.parseColor(on ? "#1a1a1a" : "#1c1c1c");
+        SEARCH_BG = Color.parseColor(on ? "#222222" : "#1f1f1f");
         TEXT = Color.parseColor(on ? "#e8e2d5" : "#ffffff");
         MUTED = Color.parseColor(on ? "#9a958a" : "#aaaaaa");
     }
@@ -57,7 +61,16 @@ final class Ui {
         b.setTextColor(textColor);
         b.setTextSize(14);
         b.setAllCaps(false);
-        if (bgColor != Color.TRANSPARENT) b.setBackground(rounded(ctx, bgColor, 99));
+        if (bgColor != Color.TRANSPARENT) {
+            // Premium press feedback: ripple over rounded pill.
+            android.graphics.drawable.RippleDrawable ripple =
+                    new android.graphics.drawable.RippleDrawable(
+                            android.content.res.ColorStateList.valueOf(
+                                    Color.argb(70, 255, 255, 255)),
+                            rounded(ctx, bgColor, 99), null);
+            b.setBackground(ripple);
+            b.setElevation(dp(ctx, 3));
+        }
         b.setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8));
         b.setMinHeight(0);
         b.setMinimumHeight(0);
@@ -68,6 +81,21 @@ final class Ui {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
         d.setCornerRadius(dp(ctx, radiusDp));
+        return d;
+    }
+
+    static final int BRAND = Color.parseColor("#ff0033");
+    static final int BRAND2 = Color.parseColor("#ff4d6d");
+
+    static GradientDrawable brandGradient(Context ctx, int radiusDp) {
+        return gradient(ctx, new int[]{BRAND, Color.parseColor("#c4002e"),
+                BRAND2}, radiusDp);
+    }
+
+    static GradientDrawable roundedStroke(Context ctx, int color,
+                                          int radiusDp, int strokeColor) {
+        GradientDrawable d = rounded(ctx, color, radiusDp);
+        d.setStroke(Math.max(1, dp(ctx, 1)), strokeColor);
         return d;
     }
 

@@ -13,6 +13,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -42,6 +43,7 @@ import androidx.core.app.NotificationCompat;
 import androidx.media3.common.Player;
 import androidx.media3.session.MediaController;
 import androidx.media3.session.SessionToken;
+import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
 
 import com.google.common.util.concurrent.ListenableFuture;
@@ -65,6 +67,7 @@ public class WatchActivity extends Activity {
     private static Yt.Video current;
     private static boolean audioOnlyMode = false;
     private static String localUri = null;
+    private static boolean resumeExisting = false;
 
     private final ExecutorService bg = Executors.newCachedThreadPool();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -87,6 +90,8 @@ public class WatchActivity extends Activity {
     private Button speedBtn;
     private TextView seekHint;
     private java.util.List<Innertube.Quality> qualities;
+    private volatile String retryMsg = "";
+    private volatile long playStartedAtMs = 0;
     private String qualityLabel = "Auto";
     private float speed = 1f;
     private long seekAccumMs = 0;
@@ -95,6 +100,14 @@ public class WatchActivity extends Activity {
     private LinearLayout controlsTop;
     private LinearLayout centerControls;
     private LinearLayout leftControls;
+    private View topScrim;
+    private View bottomScrim;
+    private Button zoomBtn;
+    private Button lockBtn;
+    private Button rotateBtn;
+    private Button pipBtn;
+    private boolean zoomed = false;
+    private LinearLayout rootLayout;
     private LinearLayout seekRow;
     private SeekBar seekBar;
     private TextView timeCur;
@@ -103,6 +116,9 @@ public class WatchActivity extends Activity {
     private long scrubPreviewMs = 0;
     private boolean swipeScrubbing = false;
     private float swipeDownX = 0, swipeDownY = 0;
+    // 0 none, 1 seek, 2 volume (right), 3 brightness (left), 4 mini
+    private int gestureMode = 0;
+    private float gestureStartFrac = 0;
     private long swipeStartPosMs = 0;
     private Runnable hideControlsRunnable;
     private Button playPauseBtn;
@@ -116,14 +132,48 @@ public class WatchActivity extends Activity {
     private static final java.util.List<Yt.Video> prevStack =
             new java.util.ArrayList<>();
     private Runnable sleepRunnable;
+    // Black-screen watchdog (v1.9): thumbnail stays until the first
+    // frame actually renders; no frame in ~4.5s = auto-fallback.
+    private int loadGen = 0;
+    private int frameGen = -1;
+    private boolean deferredLoadsDone = false;
+    private boolean blackFallbackDone = false;
+    private boolean blackCheckExtended = false;
+    private String prevUri = null;
+    private String prevAudio = null;
+    private String prevLabel = null;
+    // Low-network auto quality (v1.9)
+    private int currentHeight = 360;
+    private int chosenHeight = 360;
+    private int actualHeight = 0;
+    private boolean manualQuality = false;
+    private int stallCount = 0;
+    private int healthyCount = 0;
+    private long lastStepAt = 0;
+    private boolean autoAudioDone = false;
     private int sleepMinutes = 0;
+    private Button restartBtn;
+    private long lastRxBytes = -1;
+    private long lastRxAt = 0;
 
     public static void open(Context ctx, Yt.Video video, boolean audioOnly) {
+        resumeExisting = false;
         localUri = null;
         current = video;
         audioOnlyMode = audioOnly;
         Store.init(ctx);
         Store.addHistory(video);
+        ctx.startActivity(new Intent(ctx, WatchActivity.class));
+    }
+
+    /** Mini player tap: back to watch page WITHOUT restarting stream. */
+    public static void openResume(Context ctx, Yt.Video video,
+                                  boolean audioOnly) {
+        resumeExisting = true;
+        localUri = null;
+        current = video;
+        audioOnlyMode = audioOnly;
+        Store.init(ctx);
         ctx.startActivity(new Intent(ctx, WatchActivity.class));
     }
 
@@ -152,24 +202,55 @@ public class WatchActivity extends Activity {
         super.onCreate(savedInstanceState);
         Store.init(this);
         Ui.applyNight(Store.nightMode());
+        Innertube.setCodecSupport(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (current == null) {
             finish();
             return;
         }
         buildUi();
-        startPlayback();
-        if (localUri == null) {
-            fetchQualities();
-            loadRelated();
-            loadDetails();
+        uiHandler.postDelayed(this::netMonitor, 4000);
+        boolean resume = resumeExisting
+                && PlaybackService.streamUri != null
+                && PlaybackService.miniVideo != null
+                && current.videoId.equals(PlaybackService.miniVideo.videoId);
+        resumeExisting = false;
+        if (resume) {
+            // Same stream keeps playing; just re-attach the surface.
+            spinner.setVisibility(View.GONE);
+            thumbOverlay.setVisibility(audioOnlyMode
+                    ? View.VISIBLE : View.GONE);
+            statusText.setText("🔒 Phone lock করলেও audio চলবে");
+            connectController();
+        } else {
+            startPlayback();
         }
+        if (localUri == null) {
+            // v2.7: qualities/related/comments load STRICTLY
+            // after the first frame. The old 12s fallback fired
+            // while a slow resolve was still running (screenshot
+            // 2026-12-22 15:35: comments loaded, video at 29s
+            // not started) and stole the slow net from the
+            // stream. No first frame = no deferred loads.
+            if (resume) uiHandler.postDelayed(this::loadDeferred, 3000);
+        }
+    }
+
+    private void loadDeferred() {
+        if (deferredLoadsDone || localUri != null || isFinishing()) {
+            return;
+        }
+        deferredLoadsDone = true;
+        fetchQualities();
+        loadRelated();
+        loadDetails();
     }
 
     private void buildUi() {
         Yt.Video v = current;
         LinearLayout root = Ui.column(this);
-        root.setBackgroundColor(Ui.BG);
+        rootLayout = root;
+        root.setBackgroundColor(Color.BLACK);
 
         // Player area (16:9)
         playerWrap = new FrameLayout(this);
@@ -183,8 +264,15 @@ public class WatchActivity extends Activity {
         // gesture layer eats the tap that would re-show it — that is
         // why the seek bar could not be dragged (Mojahid 2026-12-21).
         playerView.setUseController(false);
+        // PlayerView must fill playerWrap in BOTH orientations.
+        // v1.6 gave it a fixed portrait height (width*9/16), so in
+        // landscape the wrap grew full-screen but the video stayed
+        // small at the top and controls floated in black (Mojahid's
+        // 2026-12-21 20:10 screenshot).
+        playerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
         playerWrap.addView(playerView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, w * 9 / 16));
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
         thumbOverlay = new ImageView(this);
         thumbOverlay.setScaleType(ImageView.ScaleType.CENTER_CROP);
         thumbOverlay.setClickable(false);
@@ -193,6 +281,17 @@ public class WatchActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         Img.load(this, v.thumbnail, thumbOverlay);
+        // YouTube-style gradient scrims: controls sit ON the video.
+        topScrim = scrim(true);
+        FrameLayout.LayoutParams tsLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(84));
+        tsLp.gravity = Gravity.TOP;
+        playerWrap.addView(topScrim, tsLp);
+        bottomScrim = scrim(false);
+        FrameLayout.LayoutParams bsLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(96));
+        bsLp.gravity = Gravity.BOTTOM;
+        playerWrap.addView(bottomScrim, bsLp);
         spinner = new ProgressBar(this);
         spinner.setClickable(false);
         spinner.setFocusable(false);
@@ -204,22 +303,35 @@ public class WatchActivity extends Activity {
         // Lock + floating buttons over the player
         LinearLayout topBtns = new LinearLayout(this);
         topBtns.setOrientation(LinearLayout.HORIZONTAL);
-        Button lockBtn = smallBtn("🔒 Lock");
-        lockBtn.setOnClickListener(x -> setLocked(true));
-        topBtns.addView(lockBtn);
-        Button rotateBtn = smallBtn("⛶ Rotate");
-        rotateBtn.setOnClickListener(x -> toggleFullscreen());
-        LinearLayout.LayoutParams rotLp = new LinearLayout.LayoutParams(
+        zoomBtn = smallBtn("⤢");
+        zoomBtn.setOnClickListener(x -> toggleZoom());
+        topBtns.addView(zoomBtn);
+        lockBtn = smallBtn("🔒");
+        LinearLayout.LayoutParams lockLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        rotLp.setMargins(dp(8), 0, 0, 0);
-        topBtns.addView(rotateBtn, rotLp);
-        Button pipBtn = smallBtn("▣ Floating");
+        lockLp.setMargins(dp(6), 0, 0, 0);
+        lockBtn.setLayoutParams(lockLp);
+        lockBtn.setOnClickListener(x -> setLocked(true));
+        topBtns.addView(lockBtn);
+        // v2.4 (Mojahid): rotate/fullscreen lives at the video's
+        // bottom-right corner like YouTube — created here, added to
+        // playerWrap after the seek row below. NOT in the top row.
+        rotateBtn = smallBtn("⛶");
+        rotateBtn.setTextSize(20);
+        rotateBtn.setPadding(0, 0, 0, 0);
+        rotateBtn.setMinWidth(0);
+        rotateBtn.setMinimumWidth(0);
+        rotateBtn.setMinHeight(0);
+        rotateBtn.setMinimumHeight(0);
+        rotateBtn.setContentDescription("Rotate / Fullscreen");
+        rotateBtn.setOnClickListener(x -> toggleFullscreen());
+        pipBtn = smallBtn("▣");
         pipBtn.setOnClickListener(x -> enterPip());
         LinearLayout.LayoutParams pipLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        pipLp.setMargins(dp(8), 0, 0, 0);
+        pipLp.setMargins(dp(6), 0, 0, 0);
         topBtns.addView(pipBtn, pipLp);
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -276,46 +388,120 @@ public class WatchActivity extends Activity {
                     }
                 });
         gestureLayer.setOnTouchListener((view, e) -> {
-            // Horizontal finger drag on the video = scrub forward/back
-            // with live time preview; release seeks.
+            // Zones: horizontal drag = seek; vertical LEFT third =
+            // brightness, RIGHT third = volume, CENTRE swipe down =
+            // mini player (portrait) / exit fullscreen. Touch-lock
+            // overlay sits above this layer, so locked = no gestures.
+            float dx = e.getX() - swipeDownX;
+            float dy = e.getY() - swipeDownY;
+            int pw = Math.max(1, playerWrap.getWidth());
+            int ph = Math.max(1, playerWrap.getHeight());
             if (e.getAction() == MotionEvent.ACTION_DOWN) {
                 swipeDownX = e.getX();
                 swipeDownY = e.getY();
                 swipeScrubbing = false;
+                gestureMode = 0;
                 swipeStartPosMs = controller != null
                         ? controller.getCurrentPosition() : 0;
-            } else if (e.getAction() == MotionEvent.ACTION_MOVE
-                    && controller != null && controller.getDuration() > 0) {
-                float dx = e.getX() - swipeDownX;
-                float dy = e.getY() - swipeDownY;
-                if (!swipeScrubbing && Math.abs(dx) > dp(24)
-                        && Math.abs(dx) > Math.abs(dy) * 1.5f) {
-                    swipeScrubbing = true;
-                    scrubbing = true;
-                    cancelHideControls();
-                    setControlsVisible(true);
+            } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                if (gestureMode == 0 && Math.hypot(dx, dy) > dp(24)) {
+                    if (Math.abs(dx) > Math.abs(dy) * 1.5f
+                            && controller != null
+                            && controller.getDuration() > 0) {
+                        gestureMode = 1;
+                        swipeScrubbing = true;
+                        scrubbing = true;
+                        cancelHideControls();
+                        setControlsVisible(true);
+                    } else if (Math.abs(dy) > Math.abs(dx)) {
+                        float x = swipeDownX;
+                        if (x < pw / 3f) {
+                            gestureMode = 3;
+                            float b = getWindow().getAttributes()
+                                    .screenBrightness;
+                            gestureStartFrac = b < 0 ? 0.5f : b;
+                        } else if (x > pw * 2f / 3f) {
+                            gestureMode = 2;
+                            android.media.AudioManager am =
+                                    (android.media.AudioManager)
+                                    getSystemService(AUDIO_SERVICE);
+                            int max = am.getStreamMaxVolume(
+                                    android.media.AudioManager
+                                            .STREAM_MUSIC);
+                            gestureStartFrac = max == 0 ? 0
+                                    : am.getStreamVolume(android.media
+                                            .AudioManager.STREAM_MUSIC)
+                                            / (float) max;
+                        } else if (dy > 0) {
+                            gestureMode = 4;
+                        }
+                    }
                 }
-                if (swipeScrubbing) {
+                if (gestureMode == 1 && controller != null) {
                     long dur = controller.getDuration();
                     scrubPreviewMs = SeekMath.swipePosition(
-                            swipeStartPosMs, dx, playerWrap.getWidth(), dur);
+                            swipeStartPosMs, dx, pw, dur);
                     showScrubPreview(scrubPreviewMs, dur,
                             scrubPreviewMs - swipeStartPosMs);
                     return true;
+                } else if (gestureMode == 2) {
+                    float frac = clamp01(gestureStartFrac - dy / ph);
+                    android.media.AudioManager am =
+                            (android.media.AudioManager)
+                            getSystemService(AUDIO_SERVICE);
+                    int max = am.getStreamMaxVolume(
+                            android.media.AudioManager.STREAM_MUSIC);
+                    am.setStreamVolume(android.media.AudioManager
+                            .STREAM_MUSIC, Math.round(frac * max), 0);
+                    showSeekHint("🔊 " + barText(frac) + " "
+                            + Math.round(frac * 100) + "%");
+                    return true;
+                } else if (gestureMode == 3) {
+                    // Floor 10%: brightness gesture must never make
+                    // the video look black (v1.8 floor was 1%).
+                    float frac = Math.max(0.10f,
+                            clamp01(gestureStartFrac - dy / ph));
+                    WindowManager.LayoutParams lp =
+                            getWindow().getAttributes();
+                    lp.screenBrightness = frac;
+                    getWindow().setAttributes(lp);
+                    showSeekHint("☀️ " + barText(frac) + " "
+                            + Math.round(frac * 100) + "%");
+                    return true;
+                } else if (gestureMode == 4) {
+                    if (!fullscreen) {
+                        playerWrap.setTranslationY(Math.max(0, dy * 0.6f));
+                    }
+                    return true;
                 }
-            } else if ((e.getAction() == MotionEvent.ACTION_UP
-                    || e.getAction() == MotionEvent.ACTION_CANCEL)
-                    && swipeScrubbing) {
-                swipeScrubbing = false;
-                scrubbing = false;
-                if (controller != null
-                        && e.getAction() == MotionEvent.ACTION_UP) {
-                    controller.seekTo(scrubPreviewMs);
+            } else if (e.getAction() == MotionEvent.ACTION_UP
+                    || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                int mode = gestureMode;
+                gestureMode = 0;
+                if (mode == 1) {
+                    swipeScrubbing = false;
+                    scrubbing = false;
+                    if (controller != null
+                            && e.getAction() == MotionEvent.ACTION_UP) {
+                        controller.seekTo(scrubPreviewMs);
+                    }
+                    uiHandler.postDelayed(
+                            () -> seekHint.setVisibility(View.GONE), 600);
+                    scheduleHideControls();
+                    return true;
+                } else if (mode == 2 || mode == 3) {
+                    uiHandler.postDelayed(
+                            () -> seekHint.setVisibility(View.GONE), 600);
+                    return true;
+                } else if (mode == 4) {
+                    playerWrap.setTranslationY(0);
+                    if (e.getAction() == MotionEvent.ACTION_UP
+                            && dy > dp(90)) {
+                        if (fullscreen) toggleFullscreen();
+                        else enterMiniPlayer();
+                    }
+                    return true;
                 }
-                uiHandler.postDelayed(
-                        () -> seekHint.setVisibility(View.GONE), 600);
-                scheduleHideControls();
-                return true;
             }
             boolean handled = detector.onTouchEvent(e);
             if (e.getAction() == MotionEvent.ACTION_UP
@@ -331,7 +517,7 @@ public class WatchActivity extends Activity {
         FrameLayout.LayoutParams gestureLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT);
-        gestureLp.bottomMargin = dp(64); // seek bar strip stays free
+        gestureLp.bottomMargin = dp(52); // seek bar strip stays free
         playerWrap.addView(gestureLayer, gestureLp);
         seekHint = tv("", 16, Ui.TEXT, true);
         seekHint.setGravity(Gravity.CENTER);
@@ -357,7 +543,7 @@ public class WatchActivity extends Activity {
         playPauseBtn.setTextSize(30);
         playPauseBtn.setOnClickListener(x -> togglePlayPause());
         LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(
-                dp(72), dp(72));
+                dp(76), dp(76));
         ppLp.setMargins(dp(28), 0, dp(28), 0);
         centerControls.addView(playPauseBtn, ppLp);
         nextBtn = centerBtn("⏭");
@@ -382,7 +568,7 @@ public class WatchActivity extends Activity {
         LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        spLp.setMargins(dp(8), 0, 0, 0);
+        spLp.setMargins(dp(6), 0, 0, 0);
         leftBtns.addView(speedBtn, spLp);
         FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -398,7 +584,7 @@ public class WatchActivity extends Activity {
         seekRow = new LinearLayout(this);
         seekRow.setOrientation(LinearLayout.HORIZONTAL);
         seekRow.setGravity(Gravity.CENTER_VERTICAL);
-        seekRow.setBackgroundColor(Color.argb(140, 0, 0, 0));
+        seekRow.setBackgroundColor(Color.TRANSPARENT);
         seekRow.setPadding(dp(12), 0, dp(12), 0);
         timeCur = tv("0:00", 12, Ui.TEXT, true);
         seekRow.addView(timeCur);
@@ -443,9 +629,20 @@ public class WatchActivity extends Activity {
         timeDur = tv("0:00", 12, Ui.MUTED, false);
         seekRow.addView(timeDur);
         FrameLayout.LayoutParams seekRowLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
         seekRowLp.gravity = Gravity.BOTTOM;
+        seekRowLp.bottomMargin = dp(2);
         playerWrap.addView(seekRow, seekRowLp);
+        // v2.4: rotate at bottom-right corner of the video, above
+        // the seek bar's end (seek row is 48dp + 2dp margin, so
+        // 54dp bottom margin clears it — thumb never blocked).
+        // Added after gesture layer + seek row: taps reach it.
+        // 48dp touch target. Same corner portrait + fullscreen.
+        FrameLayout.LayoutParams rotLp = new FrameLayout.LayoutParams(
+                dp(48), dp(48));
+        rotLp.gravity = Gravity.BOTTOM | Gravity.END;
+        rotLp.setMargins(0, 0, dp(10), dp(54));
+        playerWrap.addView(rotateBtn, rotLp);
         startSeekTicker();
         scheduleHideControls();
 
@@ -530,6 +727,29 @@ public class WatchActivity extends Activity {
         statusText.setPadding(0, dp(6), 0, 0);
         page.addView(statusText);
 
+        // v2.3 resume: reopening a half-watched video continues
+        // from the exact saved position, with a start-over tap.
+        long resumeAt = localUri == null
+                ? Store.resumeMs(v.videoId) : 0;
+        if (resumeAt > 10000) {
+            statusText.setText("▶ যেখানে ছেড়েছিলেন ("
+                    + Ui.humanDuration(resumeAt / 1000.0)
+                    + ") সেখান থেকে চলছে");
+            restartBtn = actionBtn("⏮ শুরু থেকে দেখুন");
+            restartBtn.setOnClickListener(x -> {
+                Store.setResumeMs(v.videoId, 0);
+                if (controller != null) controller.seekTo(0);
+                restartBtn.setVisibility(View.GONE);
+                statusText.setText("⏮ শুরু থেকে চলছে");
+            });
+            LinearLayout.LayoutParams rlp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.setMargins(0, dp(8), 0, 0);
+            page.addView(restartBtn, rlp);
+        }
+
         // Actions like the demo
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -556,6 +776,21 @@ public class WatchActivity extends Activity {
         });
         actions.addView(audio, gapLp());
         page.addView(actions);
+        // 3D pop-in for action buttons (staggered, lightweight).
+        if (!Store.dataSaver()) {
+            for (int i = 0; i < actions.getChildCount(); i++) {
+                android.view.View b = actions.getChildAt(i);
+                b.setCameraDistance(8000 * getResources()
+                        .getDisplayMetrics().density);
+                b.setRotationX(35f);
+                b.setScaleX(0.8f); b.setScaleY(0.8f);
+                b.setAlpha(0f);
+                b.animate().rotationX(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                        .setStartDelay(i * 60L).setDuration(300)
+                        .setInterpolator(new android.view.animation
+                                .OvershootInterpolator(1.6f)).start();
+            }
+        }
 
         LinearLayout actions2 = new LinearLayout(this);
         actions2.setOrientation(LinearLayout.HORIZONTAL);
@@ -611,9 +846,47 @@ public class WatchActivity extends Activity {
     }
 
     private Button smallBtn(String text) {
-        Button b = Ui.btn(this, text, Color.argb(190, 15, 23, 42), Ui.TEXT);
-        b.setTextSize(12);
+        Button b = Ui.btn(this, text, Color.argb(115, 0, 0, 0), Color.WHITE);
+        b.setTextSize(11.5f);
+        b.setPadding(dp(10), dp(6), dp(10), dp(6));
         return b;
+    }
+
+    private View scrim(boolean top) {
+        View v = new View(this);
+        GradientDrawable g = new GradientDrawable(
+                top ? GradientDrawable.Orientation.TOP_BOTTOM
+                        : GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{Color.argb(165, 0, 0, 0), Color.TRANSPARENT});
+        v.setBackground(g);
+        v.setClickable(false);
+        v.setFocusable(false);
+        return v;
+    }
+
+    /** Portrait: icon-only pills (no overlap). Fullscreen: full labels. */
+    private void updateTopLabels() {
+        if (lockBtn == null) return;
+        lockBtn.setText(fullscreen ? "🔒 Lock" : "🔒");
+        // Bottom-right corner icon only, like YouTube: expand in
+        // portrait, shrink/exit in fullscreen.
+        if (rotateBtn != null) {
+            rotateBtn.setText(fullscreen ? "🗗" : "⛶");
+        }
+        pipBtn.setText(fullscreen ? "▣ Floating" : "▣");
+        zoomBtn.setText(fullscreen
+                ? (zoomed ? "⤡ Fit" : "⤢ Zoom")
+                : (zoomed ? "⤡" : "⤢"));
+    }
+
+    private void toggleZoom() {
+        zoomed = !zoomed;
+        playerView.setResizeMode(zoomed
+                ? AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                : AspectRatioFrameLayout.RESIZE_MODE_FIT);
+        updateTopLabels();
+        toast(zoomed ? "Zoom — screen ভরে গেছে" : "Fit — পুরো ভিডিও দেখা যাচ্ছে");
+        setControlsVisible(true);
     }
 
     private Button actionBtn(String text) {
@@ -641,6 +914,16 @@ public class WatchActivity extends Activity {
     // ---------------- playback ----------------
     private void startPlayback() {
         Yt.Video v = current;
+        // v2.6: old mini/PiP stream + prefetch stop competing
+        // for bandwidth while this video starts.
+        PlaybackService.stopForNewVideo();
+        Yt.watchLoading = true;
+        Yt.cancelPrefetch();
+        playStartedAtMs = System.currentTimeMillis();
+        blackFallbackDone = false;
+        prevUri = null;
+        prevAudio = null;
+        prevLabel = null;
         spinner.setVisibility(View.VISIBLE);
         thumbOverlay.setVisibility(View.VISIBLE);
         statusText.setText("ভিডিও আনা হচ্ছে…");
@@ -650,9 +933,11 @@ public class WatchActivity extends Activity {
             @Override public void run() {
                 if (spinner.getVisibility() != View.VISIBLE) return;
                 long sec = (System.currentTimeMillis() - startedAt) / 1000;
-                statusText.setText("ভিডিও আনা হচ্ছে… " + sec + " সেকেন্ড"
-                        + (sec >= 8
-                                ? " — net ধীর হলে একটু সময় লাগতে পারে" : ""));
+                statusText.setText(retryMsg.isEmpty()
+                        ? "ভিডিও আনা হচ্ছে… " + sec + " সেকেন্ড"
+                                + (sec >= 8 ? " — net ধীর হলে একটু সময় "
+                                        + "লাগতে পারে" : "")
+                        : retryMsg + " " + sec + " সেকেন্ড");
                 uiHandler.postDelayed(this, 1000);
             }
         };
@@ -667,28 +952,21 @@ public class WatchActivity extends Activity {
         bg.execute(() -> {
             try {
                 Innertube.Stream stream =
-                        Yt.playStream(this, v.url(), audioOnlyMode);
-                if (Store.dataSaver() && !audioOnlyMode) {
-                    // Data saver: 240p/144p if the video has it.
-                    try {
-                        for (Innertube.Quality q
-                                : Innertube.qualities(v.videoId)) {
-                            if (q.height <= 240) {
-                                stream.url = q.videoUrl;
-                                stream.audioUrl = q.audioUrl;
-                                stream.height = q.height;
-                                break;
-                            }
-                        }
-                    } catch (Exception ignored) {}
-                }
+                        Yt.playStream(this, v.url(), audioOnlyMode,
+                                msg -> retryMsg = msg);
+                // Data saver: stream already starts 360p-first;
+                // do NOT run a second qualities race before play
+                // (that was a sequential delay before first frame).
+                retryMsg = "";
                 ui(() -> playStream(stream));
             } catch (Exception e) {
                 String raw = String.valueOf(e.getMessage());
+                retryMsg = "";
                 ui(() -> {
+                    Yt.watchLoading = false;
                     spinner.setVisibility(View.GONE);
                     statusText.setText(Errors.friendly(raw));
-                    new AlertDialog.Builder(this)
+                    AlertDialog dlg = new AlertDialog.Builder(this)
                             .setTitle("ভিডিও চলল না")
                             .setMessage(Errors.friendly(raw) + "\n\nকারণ (Muse-কে পাঠান):\n" + Innertube.lastPlayerLog)
                             .setPositiveButton("আবার চেষ্টা করুন",
@@ -701,12 +979,52 @@ public class WatchActivity extends Activity {
                             .setNegativeButton("↓ Download করুন",
                                     (d, w) -> download(this, v, false))
                             .show();
+                    // Diagnostics stay screenshot-able but small.
+                    try {
+                        android.widget.TextView mv = dlg.findViewById(
+                                android.R.id.message);
+                        if (mv != null) mv.setTextSize(11);
+                    } catch (Exception ignored) {}
                 });
             }
         });
     }
 
+    private static float clamp01(float f) {
+        return Math.max(0f, Math.min(1f, f));
+    }
+
+    private static String barText(float frac) {
+        int filled = Math.round(frac * 10);
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < 10; i++) b.append(i < filled ? "█" : "░");
+        return b.toString();
+    }
+
+    /** Swipe down: shrink to mini player over Home, keep playing. */
+    private void enterMiniPlayer() {
+        if (controller == null || current == null) return;
+        saveResume();
+        PlaybackService.miniActive = true;
+        PlaybackService.miniVideo = current;
+        PlaybackService.miniAudioOnly = audioOnlyMode;
+        Intent home = new Intent(this, MainActivity.class);
+        home.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        startActivity(home);
+        finish();
+    }
+
     private void playStream(Innertube.Stream stream) {
+        playStreamAt(stream, -1);
+    }
+
+    private void playStreamAt(Innertube.Stream stream, long posMs) {
+        if (stream.height > 0) {
+            currentHeight = stream.height;
+            chosenHeight = stream.height;
+        }
+        actualHeight = 0;
         Yt.Video v = current;
         PlaybackService.streamUri = stream.url;
         PlaybackService.audioUri = stream.audioUrl;
@@ -714,14 +1032,235 @@ public class WatchActivity extends Activity {
         PlaybackService.title = v.title;
         PlaybackService.artist = v.channel;
         PlaybackService.thumb = v.thumbnail;
-        PlaybackService.startPositionMs = Store.resumeMs(v.videoId);
+        PlaybackService.startPositionMs = posMs >= 0 ? posMs
+                : Store.resumeMs(v.videoId);
+        PlaybackService.miniVideo = v;
+        PlaybackService.miniAudioOnly = audioOnlyMode;
+        PlaybackService.miniActive = false;
         Intent svc = new Intent(this, PlaybackService.class).setAction("LOAD");
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
         else startService(svc);
         connectController();
+        beginLoad();
         statusText.setText(audioOnlyMode
                 ? "🎵 Audio only — phone lock করলেও শোনা যাবে"
                 : "🔒 Phone lock করলেও audio চলবে");
+    }
+
+    /** New stream loading: thumbnail + spinner stay until the first
+     *  frame renders (STATE_READY alone hid the thumbnail and left
+     *  a black screen when the video track could not decode). */
+    private void beginLoad() {
+        loadGen++;
+        blackCheckExtended = false;
+        if (!audioOnlyMode) thumbOverlay.setVisibility(View.VISIBLE);
+        spinner.setVisibility(View.VISIBLE);
+        final int gen = loadGen;
+        uiHandler.postDelayed(() -> checkBlack(gen), 4500);
+    }
+
+    private void checkBlack(int gen) {
+        if (gen != loadGen || frameGen == gen || audioOnlyMode
+                || localUri != null || controller == null) return;
+        int state = controller.getPlaybackState();
+        if (state == Player.STATE_BUFFERING) {
+            // v2.6 ROOT CAUSE: at 42KB/s buffering lasts far
+            // longer than the old 4.5s+4s windows, so slow
+            // buffering was misread as a black screen, the
+            // stream was restarted twice wasting bandwidth,
+            // then it gave up ("ভিডিও আসছে না" screenshot).
+            // Buffering is never black — keep waiting, show
+            // the stage, recheck. Only READY+playing with no
+            // frame is a true black/decode failure.
+            statusText.setText("▶ চালু হচ্ছে… net ধীর, "
+                    + "একটু অপেক্ষা করুন (buffer হচ্ছে)");
+            uiHandler.postDelayed(() -> checkBlack(gen), 4000);
+            return;
+        }
+        if (state != Player.STATE_READY) return;
+        if (!controller.isPlaying()
+                && controller.getCurrentPosition() <= 0) {
+            // Ready but not started yet on slow net: nudge play
+            // and recheck instead of restarting the stream.
+            controller.play();
+            uiHandler.postDelayed(() -> checkBlack(gen), 4000);
+            return;
+        }
+        handleBlack();
+    }
+
+    /** Playing but no frame rendered = black screen. Revert to the
+     *  previous quality if this was a switch, else fall back to
+     *  progressive 360p (itag18, H.264) at the same position. */
+    private void handleBlack() {
+        if (blackFallbackDone) {
+            spinner.setVisibility(View.GONE);
+            thumbOverlay.setVisibility(View.VISIBLE);
+            statusText.setText("ভিডিও আসছে না — আবার চেষ্টা করুন "
+                    + "বা 🎵 Audio only চালান");
+            return;
+        }
+        blackFallbackDone = true;
+        long pos = controller != null
+                ? controller.getCurrentPosition() : 0;
+        // Recreate the surface first (stale surface = black).
+        if (controller != null) {
+            playerView.setPlayer(null);
+            playerView.setPlayer(controller);
+        }
+        if (prevUri != null && !prevUri.isEmpty()
+                && !prevUri.equals(PlaybackService.streamUri)) {
+            statusText.setText("⚙ আগের quality-তে ফিরে যাচ্ছি…");
+            if (prevLabel != null) {
+                qualityLabel = prevLabel;
+                qualityBtn.setText("⚙ " + prevLabel + " ▾");
+            }
+            PlaybackService.streamUri = prevUri;
+            PlaybackService.audioUri = prevAudio;
+            PlaybackService.startPositionMs = pos;
+            Intent svc = new Intent(this, PlaybackService.class)
+                    .setAction("LOAD");
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
+            else startService(svc);
+            connectController();
+            beginLoad();
+            return;
+        }
+        // Lowest progressive from the quality list (144p first
+        // on slow net — v2.6, was fixed 360p).
+        if (qualities != null) {
+            Innertube.Quality lowest = null;
+            for (Innertube.Quality q : qualities) {
+                if ((q.audioUrl == null || q.audioUrl.isEmpty())
+                        && !q.videoUrl.equals(
+                                PlaybackService.streamUri)
+                        && (lowest == null
+                                || q.height < lowest.height)) {
+                    lowest = q;
+                }
+            }
+            if (lowest != null) {
+                statusText.setText("ভিডিও আসছে না — "
+                        + lowest.height + "p-তে আবার চেষ্টা হচ্ছে…");
+                qualityLabel = lowest.label;
+                qualityBtn.setText("⚙ " + lowest.label + " ▾");
+                playQualityAt(lowest, pos);
+                return;
+            }
+        }
+        // Last resort: re-resolve the fast 360p-first stream.
+        statusText.setText("ভিডিও আসছে না — 360p-তে আবার "
+                + "চেষ্টা হচ্ছে…");
+        Yt.Video v = current;
+        bg.execute(() -> {
+            try {
+                Innertube.Stream stream =
+                        Yt.playStream(this, v.url(), false, null);
+                ui(() -> playStreamAt(stream, pos));
+            } catch (Exception e) {
+                ui(() -> {
+                    spinner.setVisibility(View.GONE);
+                    thumbOverlay.setVisibility(View.VISIBLE);
+                    statusText.setText(Errors.friendly(
+                            String.valueOf(e.getMessage())));
+                });
+            }
+        });
+    }
+
+    /** Auto quality (v2.1): buffer-driven, steps UP to 720p
+     *  quickly when net is healthy (559KB/s ~ 4.5Mbps carries
+     *  720p), steps down only on real stall risk. Manual
+     *  quality is NEVER overridden — monitor only reports
+     *  chosen vs actual height + buffer for diagnostics. */
+    private void netMonitor() {
+        uiHandler.postDelayed(this::netMonitor, 4000);
+        if (controller == null || localUri != null) return;
+        // v2.3: save position every 4s (app kill loses at most
+        // a few seconds) + sample real download speed so the
+        // next video starts at a network-matched quality.
+        saveResume();
+        try {
+            long rx = android.net.TrafficStats.getTotalRxBytes();
+            long nowMs = System.currentTimeMillis();
+            if (rx > 0 && lastRxBytes > 0 && nowMs > lastRxAt) {
+                long kbps = (rx - lastRxBytes) * 8
+                        / (nowMs - lastRxAt);
+                if (kbps > 0 && controller.isPlaying()) {
+                    Store.setMeasuredKbps((int) kbps);
+                }
+            }
+            if (rx > 0) { lastRxBytes = rx; lastRxAt = nowMs; }
+        } catch (Exception ignored) {}
+        if (audioOnlyMode) return;
+        int state = controller.getPlaybackState();
+        if (state != Player.STATE_READY
+                && state != Player.STATE_BUFFERING) return;
+        long pos = controller.getCurrentPosition();
+        long ahead = Math.max(0,
+                controller.getBufferedPosition() - pos);
+        long now = System.currentTimeMillis();
+        // Diagnostics always visible: chosen vs ACTUAL height.
+        if (actualHeight > 0) {
+            statusText.setText("⚙ " + chosenHeight
+                    + "p বাছা • চলছে " + actualHeight
+                    + "p • buffer " + (ahead / 1000) + "s"
+                    + (manualQuality ? " • manual" : " • Auto"));
+        }
+        if (manualQuality || qualities == null
+                || qualities.isEmpty()) return;
+        boolean stalling = state == Player.STATE_BUFFERING
+                || ahead < 2500;
+        if (stalling) { stallCount++; healthyCount = 0; }
+        else if (ahead > 12000) { healthyCount++; stallCount = 0; }
+        else { stallCount = 0; }
+        if (stallCount >= 2 && now - lastStepAt >= 15000) {
+            Innertube.Quality lower = null;
+            for (Innertube.Quality q : qualities) {
+                if (q.height < currentHeight && (lower == null
+                        || q.height > lower.height)) lower = q;
+            }
+            stallCount = 0;
+            lastStepAt = now;
+            if (lower != null) {
+                Store.setSlowNet(true);
+                qualityLabel = "Auto " + lower.label;
+                qualityBtn.setText("⚙ Auto " + lower.label + " ▾");
+                statusText.setText("📶 Net কম — " + lower.label
+                        + "-তে নামানো হচ্ছে যাতে ভিডিও চলে…");
+                playQualityAt(lower, pos);
+            } else if (!autoAudioDone) {
+                autoAudioDone = true;
+                Store.setSlowNet(true);
+                audioOnlyMode = true;
+                toast("Net খুব কম — 🎵 Audio only চলছে। "
+                        + "ভিডিও চাইলে quality থেকে Auto চাপুন");
+                statusText.setText("📶 Net খুব কম — 🎵 Audio only "
+                        + "চলছে (ভিডিওর জন্য ⚙ Auto চাপুন)");
+                startPlayback();
+            }
+        } else if (healthyCount >= 2 && currentHeight < 720
+                && now - lastStepAt >= 8000) {
+            // Step up: big buffer = jump straight toward 720p.
+            int cap = ahead > 40000 ? 720
+                    : ahead > 20000 ? 720 : 480;
+            Innertube.Quality higher = null;
+            for (Innertube.Quality q : qualities) {
+                if (q.height > currentHeight && q.height <= cap
+                        && (higher == null
+                        || q.height > higher.height)) higher = q;
+            }
+            healthyCount = 0;
+            if (higher != null) {
+                lastStepAt = now;
+                if (higher.height >= 360) Store.setSlowNet(false);
+                qualityLabel = "Auto " + higher.label;
+                qualityBtn.setText("⚙ Auto " + higher.label + " ▾");
+                statusText.setText("📶 Net ভালো — " + higher.label
+                        + "-তে ওঠানো হচ্ছে…");
+                playQualityAt(higher, pos);
+            }
+        }
     }
 
     private void connectController() {
@@ -740,12 +1279,62 @@ public class WatchActivity extends Activity {
                 hideOverlayWhenPlaying();
                 controller.addListener(new Player.Listener() {
                     @Override
+                    public void onVideoSizeChanged(
+                            androidx.media3.common.VideoSize vs) {
+                        if (vs.height > 0) {
+                            actualHeight = vs.height;
+                            statusText.setText("⚙ " + chosenHeight
+                                    + "p বাছা • চলছে "
+                                    + actualHeight + "p"
+                                    + (manualQuality
+                                            ? " • manual" : " • Auto"));
+                        }
+                    }
+
+                    @Override
+                    public void onRenderedFirstFrame() {
+                        // Only NOW hide thumbnail/spinner — hiding on
+                        // STATE_READY left a black screen when the
+                        // video track could not decode (VP9/AV1).
+                        frameGen = loadGen;
+                        Yt.watchLoading = false;
+                        loadDeferred();
+                        spinner.setVisibility(View.GONE);
+                        thumbOverlay.setVisibility(audioOnlyMode
+                                ? View.VISIBLE : View.GONE);
+                        // Small stage timing for his screenshot
+                        // proof: tap->first-frame total + resolve.
+                        long totalMs = playStartedAtMs > 0
+                                ? System.currentTimeMillis()
+                                        - playStartedAtMs : 0;
+                        statusText.setText("▶ চালু হয়েছে "
+                                + (totalMs / 1000.0) + "s"
+                                + " • resolve "
+                                + (Yt.lastStreamMs / 1000.0) + "s"
+                                + (actualHeight > 0
+                                        ? " • " + actualHeight + "p"
+                                        : "")
+                                + " • 🔒 lock করলেও চলবে");
+                    }
+
+                    @Override
+                    public void onPlayerError(
+                            androidx.media3.common.PlaybackException e) {
+                        if (!audioOnlyMode && frameGen != loadGen) {
+                            handleBlack();
+                        } else {
+                            statusText.setText(Errors.friendly(
+                                    String.valueOf(e.getMessage())));
+                        }
+                    }
+
+                    @Override
                     public void onPlaybackStateChanged(int state) {
-                        if (state == Player.STATE_READY) {
+                        if (state == Player.STATE_READY && audioOnlyMode) {
+                            Yt.watchLoading = false;
+                            loadDeferred();
                             spinner.setVisibility(View.GONE);
-                            // 🎵 গান mode: big artwork stays on screen.
-                            thumbOverlay.setVisibility(audioOnlyMode
-                                    ? View.VISIBLE : View.GONE);
+                            thumbOverlay.setVisibility(View.VISIBLE);
                         }
                         updatePlayPauseIcon();
                         if (state == Player.STATE_ENDED
@@ -765,7 +1354,8 @@ public class WatchActivity extends Activity {
 
     private void hideOverlayWhenPlaying() {
         if (controller != null
-                && controller.getPlaybackState() == Player.STATE_READY) {
+                && controller.getPlaybackState() == Player.STATE_READY
+                && (audioOnlyMode || frameGen == loadGen)) {
             spinner.setVisibility(View.GONE);
             thumbOverlay.setVisibility(audioOnlyMode
                     ? View.VISIBLE : View.GONE);
@@ -895,18 +1485,19 @@ public class WatchActivity extends Activity {
                 ui(() -> {
                     qualities = qs;
                     if (!qs.isEmpty() && "Auto".equals(qualityLabel)) {
+                        // Closest real height at/below the network
+                        // target — the height playback started at.
+                        int target = Store.networkTargetHeight();
                         int autoH = 0;
                         for (Innertube.Quality q : qs) {
-                            if (q.height == 360) { autoH = 360; break; }
-                        }
-                        if (autoH == 0) {
-                            for (Innertube.Quality q : qs) {
-                                if (q.height <= 480) {
-                                    autoH = q.height; break;
-                                }
+                            if (q.height <= target
+                                    && q.height > autoH) {
+                                autoH = q.height;
                             }
                         }
-                        if (autoH == 0) autoH = qs.get(qs.size() - 1).height;
+                        if (autoH == 0) {
+                            autoH = qs.get(qs.size() - 1).height;
+                        }
                         qualityBtn.setText("⚙ Auto " + autoH + "p ▾");
                     }
                 });
@@ -921,33 +1512,93 @@ public class WatchActivity extends Activity {
             return;
         }
         String[] labels = new String[qualities.size() + 1];
-        labels[0] = "Auto (360p থেকে শুরু, net ভালো হলে বাড়বে)";
+        labels[0] = "Auto (net অনুযায়ী " + Store.networkTargetHeight()
+                + "p থেকে শুরু, net ভালো হলে 720p পর্যন্ত বাড়বে)";
         for (int i = 0; i < qualities.size(); i++) {
-            labels[i + 1] = qualities.get(i).label;
+            Innertube.Quality q = qualities.get(i);
+            String m = q.mime == null ? ""
+                    : q.mime.toLowerCase(java.util.Locale.US);
+            String codec = m.contains("avc1") ? " • H.264"
+                    : m.contains("vp09") || m.contains("vp9")
+                            || m.contains("webm") ? " • VP9"
+                    : m.contains("av01") ? " • AV1" : "";
+            // v2.2: list is already supported-only (Innertube
+            // hides heights this phone cannot hardware-decode),
+            // so no "নাও চলতে পারে" warning rows anymore.
+            labels[i + 1] = q.label + codec
+                    + (q.height == actualHeight ? " • চলছে" : "");
         }
         new AlertDialog.Builder(this)
-                .setTitle("Quality বাছুন (YouTube-এ যা আছে)")
+                .setTitle("Quality বাছুন (এই phone-এ যা চলবে)")
                 .setItems(labels, (d, which) -> {
                     if (which == 0) {
+                        manualQuality = false;
+                        autoAudioDone = false;
+                        audioOnlyMode = false;
                         qualityLabel = "Auto";
                         qualityBtn.setText("⚙ Auto ▾");
+                        Store.setSlowNet(false);
                         startPlayback();
                     } else {
                         Innertube.Quality q = qualities.get(which - 1);
+                        String prev = qualityLabel;
+                        manualQuality = true;
                         qualityLabel = q.label;
                         qualityBtn.setText("⚙ " + q.label + " ▾");
-                        playQuality(q);
+                        // Stale stream URL = failed switch reverting
+                        // low. Re-resolve fresh if near expiry.
+                        if (q.expiresAtMs > 0 && q.expiresAtMs
+                                < System.currentTimeMillis() + 120000) {
+                            statusText.setText("⚙ " + q.label
+                                    + " fresh link আনা হচ্ছে…");
+                            Yt.Video v = current;
+                            bg.execute(() -> {
+                                try {
+                                    java.util.List<Innertube.Quality> qs =
+                                            Innertube.qualities(
+                                                    v.videoId);
+                                    ui(() -> {
+                                        qualities = qs;
+                                        Innertube.Quality fresh = null;
+                                        for (Innertube.Quality x : qs) {
+                                            if (x.height == q.height) {
+                                                fresh = x; break;
+                                            }
+                                        }
+                                        playQuality(
+                                                fresh != null ? fresh : q,
+                                                prev);
+                                    });
+                                } catch (Exception e) {
+                                    ui(() -> playQuality(q, prev));
+                                }
+                            });
+                        } else {
+                            playQuality(q, prev);
+                        }
                     }
                 })
                 .show();
     }
 
-    private void playQuality(Innertube.Quality q) {
-        Yt.Video v = current;
+    private void playQuality(Innertube.Quality q, String prev) {
         long pos = controller != null ? controller.getCurrentPosition()
-                : Store.resumeMs(v.videoId);
+                : Store.resumeMs(current.videoId);
+        prevUri = PlaybackService.streamUri;
+        prevAudio = PlaybackService.audioUri;
+        prevLabel = prev;
+        blackFallbackDone = false;
+        playQualityAt(q, pos);
+    }
+
+    private void playQualityAt(Innertube.Quality q, long pos) {
+        currentHeight = q.height;
+        chosenHeight = q.height;
+        actualHeight = 0;
+        Yt.Video v = current;
         PlaybackService.streamUri = q.videoUrl;
         PlaybackService.audioUri = q.audioUrl;
+        PlaybackService.isHls = false;
         PlaybackService.title = v.title;
         PlaybackService.artist = v.channel;
         PlaybackService.thumb = v.thumbnail;
@@ -957,8 +1608,9 @@ public class WatchActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
         else startService(svc);
         connectController();
-        spinner.setVisibility(View.VISIBLE);
-        statusText.setText("⚙ " + q.label + " quality-তে বদলানো হচ্ছে…");
+        beginLoad();
+        statusText.setText("⚙ " + q.label
+                + " quality-তে বদলানো হচ্ছে…");
     }
 
     private void showSpeedDialog() {
@@ -1082,7 +1734,7 @@ public class WatchActivity extends Activity {
         b.setTextSize(24);
         b.setTextColor(Ui.TEXT);
         b.setAllCaps(false);
-        b.setBackground(Ui.rounded(this, Color.argb(150, 0, 0, 0), 99));
+        b.setBackground(Ui.rounded(this, Color.argb(110, 0, 0, 0), 99));
         b.setPadding(0, 0, 0, 0);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
@@ -1100,6 +1752,9 @@ public class WatchActivity extends Activity {
         controlsTop.setVisibility(vis);
         if (leftControls != null) leftControls.setVisibility(vis);
         if (seekRow != null) seekRow.setVisibility(vis);
+        if (rotateBtn != null) rotateBtn.setVisibility(vis);
+        if (topScrim != null) topScrim.setVisibility(vis);
+        if (bottomScrim != null) bottomScrim.setVisibility(vis);
         updatePlayPauseIcon();
         if (show && !scrubbing) scheduleHideControls();
         else cancelHideControls();
@@ -1120,7 +1775,7 @@ public class WatchActivity extends Activity {
                 setControlsVisible(false);
             }
         };
-        uiHandler.postDelayed(hideControlsRunnable, 4000);
+        uiHandler.postDelayed(hideControlsRunnable, 3000);
     }
 
     private void showScrubPreview(long posMs, long durMs, long deltaMs) {
@@ -1169,8 +1824,15 @@ public class WatchActivity extends Activity {
             toast("ভিডিও এখনো আসছে…");
             return;
         }
-        if (controller.isPlaying()) controller.pause();
-        else controller.play();
+        if (controller.isPlaying()) {
+            controller.pause();
+            saveResume();
+            setControlsVisible(true);
+            cancelHideControls();
+        } else {
+            controller.play();
+            scheduleHideControls();
+        }
         updatePlayPauseIcon();
     }
 
@@ -1222,27 +1884,89 @@ public class WatchActivity extends Activity {
     }
 
     private void toggleFullscreen() {
-        fullscreen = !fullscreen;
         if (fullscreen) {
+            applyFullscreen(false);
+            setRequestedOrientation(
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        } else {
+            applyFullscreen(true);
             setRequestedOrientation(
                     ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        }
+    }
+
+    /** True fullscreen: video fills screen, bars hidden, scroll gone.
+     *  Playback is untouched (same controller/position/quality). */
+    private void applyFullscreen(boolean on) {
+        fullscreen = on;
+        if (on) {
             scrollView.setVisibility(View.GONE);
             playerWrap.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
-            getWindow().addFlags(
-                    WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            applyImmersive(true);
         } else {
-            setRequestedOrientation(
-                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            applyImmersive(false);
             scrollView.setVisibility(View.VISIBLE);
-            int w = getResources().getDisplayMetrics().widthPixels;
+            android.util.DisplayMetrics dm =
+                    getResources().getDisplayMetrics();
+            int portraitW = Math.min(dm.widthPixels, dm.heightPixels);
             playerWrap.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, w * 9 / 16));
-            getWindow().clearFlags(
-                    WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    portraitW * 9 / 16));
         }
+        playerWrap.requestLayout();
+        updateTopLabels();
         setControlsVisible(true);
+    }
+
+    private void applyImmersive(boolean on) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController c =
+                    getWindow().getInsetsController();
+            if (c != null) {
+                if (on) {
+                    c.hide(android.view.WindowInsets.Type.statusBars()
+                            | android.view.WindowInsets.Type.navigationBars());
+                    c.setSystemBarsBehavior(
+                            android.view.WindowInsetsController
+                                    .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                } else {
+                    c.show(android.view.WindowInsets.Type.statusBars()
+                            | android.view.WindowInsets.Type.navigationBars());
+                }
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(on
+                    ? View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    : View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        }
+        if (on) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (inPip || playerWrap == null) return;
+        // Physical rotate: landscape = fullscreen, portrait = watch page.
+        if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+                && !fullscreen) {
+            applyFullscreen(true);
+        } else if (newConfig.orientation
+                == Configuration.ORIENTATION_PORTRAIT && fullscreen) {
+            applyFullscreen(false);
+        } else if (fullscreen) {
+            applyFullscreen(true);
+        }
     }
 
     private void showSleepDialog() {
@@ -1314,11 +2038,16 @@ public class WatchActivity extends Activity {
     }
 
     private void saveResume() {
-        if (controller != null && current != null) {
+        if (controller != null && current != null
+                && localUri == null
+                && !current.videoId.isEmpty()) {
             long pos = controller.getCurrentPosition();
             long dur = controller.getDuration();
-            if (dur > 0 && pos > dur - 10000) Store.setResumeMs(current.videoId, 0);
-            else Store.setResumeMs(current.videoId, pos);
+            if (dur > 0 && pos > dur - 10000) {
+                Store.setResumeMs(current.videoId, 0, dur);
+            } else {
+                Store.setResumeMs(current.videoId, pos, dur);
+            }
         }
     }
 
@@ -1350,50 +2079,16 @@ public class WatchActivity extends Activity {
             toggleFullscreen();
             return;
         }
+        saveResume();
         super.onBackPressed();
     }
 
     // ---------------- download ----------------
-    /**
-     * Download: hand off to Mojahid Downloader when installed (its popup
-     * offers every format), otherwise simple in-app download into
-     * Downloads/MRTube with a progress notification.
-     */
+    /** v2.0: instant format sheet (144p-4K + audio), in-app
+     *  multi-connection download to Gallery; 4K/MP3 honest handoff. */
     public static void download(Activity activity, Yt.Video video,
                                 boolean audioOnly) {
-        if (!audioOnly && isDownloaderInstalled(activity)) {
-            try {
-                Intent intent = new Intent(Intent.ACTION_SEND);
-                intent.setComponent(new ComponentName(
-                        "com.mojahid.downloader",
-                        "com.mojahid.downloader.PopupActivity"));
-                intent.setType("text/plain");
-                intent.putExtra(Intent.EXTRA_TEXT, video.url());
-                activity.startActivity(intent);
-                return;
-            } catch (Exception ignored) {
-                // Fall through to in-app download.
-            }
-        }
-        Toast.makeText(activity, "Download শুরু হয়েছে — উপরে notification-এ "
-                + "progress দেখবেন।", Toast.LENGTH_LONG).show();
-        ExecutorService exec = Executors.newSingleThreadExecutor();
-        exec.execute(() -> {
-            Context app = activity.getApplicationContext();
-            int notifId = 2000 + Math.abs(video.videoId.hashCode() % 1000);
-            try {
-                File dir = new File(app.getExternalFilesDir(
-                        Environment.DIRECTORY_DOWNLOADS), "MRTube");
-                String path = Yt.download(app, video, audioOnly, dir,
-                        (percent, line) -> notifyProgress(app, notifId,
-                                video.title, (int) percent));
-                String saved = path == null ? null
-                        : publishToDownloads(app, new File(path), audioOnly);
-                notifyDone(app, notifId, video.title, saved != null);
-            } catch (Exception e) {
-                notifyDone(app, notifId, video.title, false);
-            }
-        });
+        Dl.showSheet(activity, video, audioOnly);
     }
 
     private static boolean isDownloaderInstalled(Context ctx) {
@@ -1448,7 +2143,7 @@ public class WatchActivity extends Activity {
         ensureChannel(ctx);
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
         nm.notify(id, new NotificationCompat.Builder(ctx, "downloads")
-                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setSmallIcon(R.drawable.ic_stat_mrtube)
                 .setContentTitle("MRTube download হচ্ছে")
                 .setContentText(title)
                 .setProgress(100, Math.max(0, Math.min(100, percent)), percent <= 0)
@@ -1461,7 +2156,7 @@ public class WatchActivity extends Activity {
         ensureChannel(ctx);
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
         nm.notify(id, new NotificationCompat.Builder(ctx, "downloads")
-                .setSmallIcon(ok ? android.R.drawable.stat_sys_download_done
+                .setSmallIcon(ok ? R.drawable.ic_stat_mrtube
                         : android.R.drawable.stat_notify_error)
                 .setContentTitle(ok ? "Download শেষ ✅" : "Download হয়নি")
                 .setContentText(ok ? title + " — Downloads/MRTube-তে আছে"

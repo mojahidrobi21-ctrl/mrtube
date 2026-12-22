@@ -95,6 +95,13 @@ public class Tests {
 
 
         // Innertube parsers (fast path)
+        check("dns error retryable", Innertube.isNetworkError(
+                "Unable to resolve host \"www.youtube.com\": "
+                        + "No address associated with hostname"));
+        check("login not retryable",
+                !Innertube.isNetworkError("LOGIN_REQUIRED"));
+        check("dns friendly", Errors.friendly(
+                "Unable to resolve host").contains("DNS"));
         eq("suggest parse", Innertube.parseSuggest(
                 "[\"rito\",[\"rito riba\",\"rito riba song\"]]").size(), 2);
         check("suggest garbage", Innertube.parseSuggest("x").isEmpty());
@@ -156,12 +163,55 @@ public class Tests {
 
         String hlsJson = "{\"playabilityStatus\":{\"status\":\"OK\"},"
                 + "\"streamingData\":{\"hlsManifestUrl\":\"https://v/x.m3u8\","
-                + "\"formats\":[{\"height\":360,\"url\":\"https://v/18\"}]}}";
+                + "\"formats\":[{\"height\":360,\"mimeType\":\"video/mp4; codecs=avc1\",\"url\":\"https://v/18\"}]}}";
         Innertube.Stream hs = Innertube.parsePlayer(
                 new JSONObject(hlsJson), false);
         check("player skips HLS, uses progressive", hs != null && !hs.isHls
                 && hs.url.equals("https://v/18"));
         check("player log present", Innertube.lastPlayerLog != null);
+        // Black-screen fix: avc1 beats VP9/AV1 without hardware decode
+        Innertube.hwVp9 = false; Innertube.hwAv1 = false;
+        check("codec avc > vp9 no-hw",
+                Innertube.codecScore("video/mp4; codecs=avc1")
+                        > Innertube.codecScore("video/webm; codecs=vp9"));
+        check("codec avc > av1 no-hw",
+                Innertube.codecScore("video/mp4; codecs=avc1")
+                        > Innertube.codecScore("video/mp4; codecs=av01"));
+        String codecJson = "{\"playabilityStatus\":{\"status\":\"OK\"},"
+                + "\"streamingData\":{\"expiresInSeconds\":\"21540\","
+                + "\"formats\":[],\"adaptiveFormats\":["
+                + "{\"height\":360,\"fps\":30,\"mimeType\":\"video/webm; codecs=vp9\",\"url\":\"https://v/vp9\"},"
+                + "{\"height\":360,\"fps\":30,\"mimeType\":\"video/mp4; codecs=avc1\",\"url\":\"https://v/avc\"},"
+                + "{\"mimeType\":\"audio/mp4\",\"bitrate\":128000,\"url\":\"https://v/a\"}]}}";
+        java.util.List<Innertube.Quality> cq = Innertube.parseQualities(
+                new JSONObject(codecJson));
+        eq("quality 360 picks avc not vp9", cq.get(0).videoUrl,
+                "https://v/avc");
+        // v2.2 supported-only: VP9/AV1 heights hidden without hw
+        // decoder; avc 1080p still offered.
+        String supJson = "{\"playabilityStatus\":{\"status\":\"OK\"},"
+                + "\"streamingData\":{\"expiresInSeconds\":\"21540\","
+                + "\"formats\":[],\"adaptiveFormats\":["
+                + "{\"height\":2160,\"width\":3840,\"mimeType\":\"video/webm; codecs=vp9\",\"url\":\"https://v/4k\"},"
+                + "{\"height\":1440,\"width\":2560,\"mimeType\":\"video/mp4; codecs=av01\",\"url\":\"https://v/2k\"},"
+                + "{\"height\":1080,\"width\":1920,\"mimeType\":\"video/mp4; codecs=avc1\",\"url\":\"https://v/1080\"},"
+                + "{\"mimeType\":\"audio/mp4\",\"bitrate\":128000,\"url\":\"https://v/a\"}]}}";
+        java.util.List<Innertube.Quality> sq = Innertube.parseQualities(
+                new JSONObject(supJson));
+        eq("supported-only count", sq.size(), 1);
+        eq("supported-only top avc 1080", sq.get(0).label, "1080p");
+        check("vp9 unsupported hidden",
+                !Innertube.codecSupported("video/webm; codecs=vp9",
+                        3840, 2160));
+        check("avc supported",
+                Innertube.codecSupported("video/mp4; codecs=avc1",
+                        1920, 1080));
+        // Hardware size limit: avc decoder max 1080p hides 4K avc.
+        Innertube.maxAvcW = 1920; Innertube.maxAvcH = 1080;
+        check("avc over hw size hidden",
+                !Innertube.codecSupported("video/mp4; codecs=avc1",
+                        3840, 2160));
+        Innertube.maxAvcW = 0; Innertube.maxAvcH = 0;
 
 
         // Channel logo + lockup (related) parsing

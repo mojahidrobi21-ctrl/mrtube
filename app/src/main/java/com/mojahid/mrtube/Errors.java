@@ -11,6 +11,11 @@ public final class Errors {
             return "কিছু একটা সমস্যা হয়েছে। আবার চেষ্টা করুন।";
         String e = raw.toLowerCase(Locale.US);
 
+        if (contains(e, "unable to resolve host", "unknownhost",
+                "no address associated", "getaddrinfo",
+                "name or service not known"))
+            return "Internet পাওয়া যাচ্ছে না / DNS সমস্যা — WiFi/SIM check "
+                    + "করে আবার চেষ্টা করুন।";
         if (contains(e, "private video", "this video is private", "private account",
                 "this account is private"))
             return "এটা private video — মালিক ছাড়া কেউ download করতে পারবে না।";

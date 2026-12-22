@@ -45,6 +45,7 @@ public final class Yt {
         public double durationSec = 0;
         public long viewCount = 0;
         public long timestampSec = 0;
+        public long watchedAtMs = 0; // history: when he watched it
 
         public String url() {
             return "https://www.youtube.com/watch?v=" + videoId;
@@ -134,6 +135,23 @@ public final class Yt {
         return cachedSearch(ctx, query + "|" + params);
     }
 
+    /** Age of the cached entry in ms, or -1. Feed uses a short
+     *  TTL (v2.7): the old 24h cache + one fixed query showed
+     *  Mojahid the same old videos every open. */
+    public static long searchCacheAgeMs(Context ctx, String query,
+                                        String params) {
+        String key = YtFormat.queryKey(query + "|" + params);
+        Object[] hit = SEARCH_MEM.get(key);
+        if (hit != null)
+            return System.currentTimeMillis() - (Long) hit[0];
+        try {
+            java.io.File f = searchCacheFile(ctx, query + "|" + params);
+            if (f.exists())
+                return System.currentTimeMillis() - f.lastModified();
+        } catch (Exception ignored) {}
+        return -1;
+    }
+
     /** Latest videos from a followed channel (no login needed). */
     public static List<Video> channelLatest(String channelId, String name,
                                             int limit) {
@@ -170,19 +188,32 @@ public final class Yt {
     /** params: YouTube filter (today / most viewed), may be "". */
     public static List<Video> search(Context ctx, String query, int limit,
                                      String params) throws Exception {
+        return search(ctx, query, limit, params, null);
+    }
+
+    public static List<Video> search(Context ctx, String query, int limit,
+                                     String params,
+                                     Innertube.RetryListener listener)
+            throws Exception {
         long t0 = System.currentTimeMillis();
         try {
             // Fast path: Innertube WEB search (one HTTPS round-trip).
             try {
                 List<Video> fast = new ArrayList<>();
-                for (Innertube.Item it : Innertube.search(query, limit, params)) {
+                for (Innertube.Item it
+                        : Innertube.search(query, limit, params, listener)) {
                     fast.add(fromItem(it));
                 }
                 if (!fast.isEmpty()) {
                     putSearchCache(ctx, query + "|" + params, fast);
                     return fast;
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                // DNS/internet down: yt-dlp spawn would only spin
+                // longer and fail the same way. Fail honest + fast;
+                // Innertube already retried 3 rounds on both hosts.
+                if (Innertube.isNetworkError(String.valueOf(e))) throw e;
+            }
             Engine.ensureBlocking(ctx);
             YoutubeDLRequest req =
                     new YoutubeDLRequest("ytsearch" + limit + ":" + query);
@@ -268,6 +299,7 @@ public final class Yt {
                 o.put("duration", v.durationSec);
                 o.put("views", v.viewCount);
                 o.put("ts", v.timestampSec);
+                o.put("watchedAt", v.watchedAtMs);
             } catch (Exception ignored) {}
             arr.put(o);
         }
@@ -292,6 +324,7 @@ public final class Yt {
                 v.durationSec = o.optDouble("duration", 0);
                 v.viewCount = o.optLong("views", 0);
                 v.timestampSec = o.optLong("ts", 0);
+                v.watchedAtMs = o.optLong("watchedAt", 0);
                 if (!v.videoId.isEmpty()) out.add(v);
             }
         } catch (Exception ignored) {}
@@ -316,6 +349,9 @@ public final class Yt {
     // ---------------- stream URLs ----------------
     private static final ConcurrentHashMap<String, Object[]> STREAM_MEM =
             new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String,
+            java.util.concurrent.Future<Innertube.Stream>> INFLIGHT =
+            new ConcurrentHashMap<>();
 
     /** Progressive/HLS stream, low-quality first, cached to expiry. */
     public static String streamUrl(Context ctx, String url) throws Exception {
@@ -336,18 +372,54 @@ public final class Yt {
     public static Innertube.Stream playStream(Context ctx, String url,
                                               boolean audioOnly)
             throws Exception {
+        return playStream(ctx, url, audioOnly, null);
+    }
+
+    public static Innertube.Stream playStream(
+            Context ctx, String url, boolean audioOnly,
+            Innertube.RetryListener listener) throws Exception {
         long t0 = System.currentTimeMillis();
         try {
+            Store.init(ctx);
+            // v2.3 (Mojahid): start at the quality the current
+            // network can carry, or lower, so play starts at
+            // once — very slow 144/240, medium 360, good 480,
+            // measured-fast 720. Auto steps up from real buffer.
+            Innertube.preferLow = Store.dataSaver();
+            int target = Store.networkTargetHeight();
+            Innertube.initialTargetHeight = target;
+            // v2.7: STABLE cache key (video only). The old key
+            // embedded the network target height, which changes
+            // as measured speed moves — so a prefetched stream
+            // was a cache MISS at tap time and resolve ran again.
             String key = (audioOnly ? "a:" : "v:") + url;
             Object[] hit = STREAM_MEM.get(key);
             if (hit != null && System.currentTimeMillis() < (Long) hit[0]) {
-                return (Innertube.Stream) hit[1];
+                Innertube.Stream cached = (Innertube.Stream) hit[1];
+                // Accept unless far above what the net can carry.
+                if (audioOnly || cached.height <= Math.max(360, target)) {
+                    lastStreamMs = 0;
+                    return cached;
+                }
+            }
+            // Tap while prefetch is resolving this same video:
+            // wait for that one request instead of racing a
+            // second set of player calls on the same slow net.
+            java.util.concurrent.Future<Innertube.Stream> flying =
+                    INFLIGHT.get(key);
+            if (flying != null) {
+                try {
+                    Innertube.Stream st = flying.get(7,
+                            java.util.concurrent.TimeUnit.SECONDS);
+                    if (st != null) return st;
+                } catch (Exception ignored) {}
             }
             String vid = Innertube.videoIdOf(url);
             if (vid.isEmpty()) {
                 throw new Exception("unsupported url: " + url);
             }
-            Innertube.Stream st = Innertube.playerStream(vid, audioOnly);
+            Innertube.Stream st = Innertube.playerStream(vid, audioOnly,
+                    listener, true);
             STREAM_MEM.put(key, new Object[]{st.expiresAtMs, st});
             return st;
         } finally {
@@ -376,24 +448,59 @@ public final class Yt {
 
     // Pre-resolve stream URLs for the top visible cards so a tap plays
     // instantly. Bounded (2 threads), Innertube only (no yt-dlp spawn).
+    // v2.7: ONE prefetch thread. Three threads x 8 videos x
+    // 4-client races saturated Mojahid's slow net and the tap
+    // itself queued behind prefetch traffic.
     private static final ExecutorService STREAM_PREFETCH =
-            Executors.newFixedThreadPool(3);
+            Executors.newSingleThreadExecutor();
+    private static volatile int prefetchGen = 0;
+
+    /** A watch page is starting: queued prefetch is dropped. */
+    public static void cancelPrefetch() { prefetchGen++; }
+
+    /** v2.6: true while a watch page is starting playback —
+     *  prefetch must not compete for slow-net bandwidth. */
+    public static volatile boolean watchLoading = false;
 
     public static void prefetchStreams(List<Video> videos, int count) {
-        int n = Math.min(count, videos.size());
+        if (watchLoading) return;
+        try {
+            Innertube.preferLow = Store.dataSaver();
+            Innertube.initialTargetHeight =
+                    Store.networkTargetHeight();
+        } catch (Exception ignored) {}
+        final int gen = prefetchGen;
+        // Slow net: resolve only the top 2 (small JSON each);
+        // faster net: up to count. Sequential, one at a time.
+        int cap = count;
+        try {
+            int kbps = Store.measuredKbps();
+            if (kbps > 0 && kbps < 1200) cap = Math.min(cap, 2);
+            else cap = Math.min(cap, 4);
+        } catch (Exception ignored) {}
+        int n = Math.min(cap, videos.size());
         for (int i = 0; i < n; i++) {
             Video v = videos.get(i);
             String key = "v:" + v.url();
             Object[] hit = STREAM_MEM.get(key);
             if (hit != null
                     && System.currentTimeMillis() < (Long) hit[0]) continue;
+            if (INFLIGHT.containsKey(key)) continue;
+            java.util.concurrent.FutureTask<Innertube.Stream> task =
+                    new java.util.concurrent.FutureTask<>(() -> {
+                        if (watchLoading || gen != prefetchGen)
+                            return null;
+                        // Prefetch: single race, no retry rounds.
+                        Innertube.Stream st = Innertube.playerStream(
+                                v.videoId, false, null, false);
+                        STREAM_MEM.put(key,
+                                new Object[]{st.expiresAtMs, st});
+                        return st;
+                    });
+            INFLIGHT.put(key, task);
             STREAM_PREFETCH.execute(() -> {
-                try {
-                    Innertube.Stream st =
-                            Innertube.playerStream(v.videoId, false);
-                    STREAM_MEM.put(key,
-                            new Object[]{st.expiresAtMs, st});
-                } catch (Exception ignored) {}
+                try { task.run(); }
+                finally { INFLIGHT.remove(key, task); }
             });
         }
     }

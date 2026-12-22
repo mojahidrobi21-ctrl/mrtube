@@ -38,7 +38,7 @@ public final class Updater {
 
     public static final String VERSION_JSON_URL =
             "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/version.json";
-    private static final long CHECK_THROTTLE_MS = 6 * 60 * 60 * 1000L; // 6 hours
+    private static final long CHECK_THROTTLE_MS = 30 * 60 * 1000L; // v2.7: check on open (30min throttle)
 
     public static class Info {
         public int versionCode;
@@ -200,53 +200,86 @@ public final class Updater {
         return dest;
     }
 
-    /** Split base64 parts, in order, one streaming decoder across all parts. */
+    /** v2.7: parts download 4-at-a-time in parallel (Mojahid:
+     *  update click = automatic fast, no manual download), then
+     *  decode in order into the APK. SHA verify after, as before. */
     private static long downloadParts(Info info, OutputStream out,
-                                      Progress progress, long startMs) throws Exception {
-        // Overall total for %: apk_size if known, else HEAD each part.
+                                      Progress progress, long startMs)
+            throws Exception {
         long total = info.apkSize;
-        if (total <= 0) {
-            long b64Total = 0;
-            for (String partUrl : info.apkParts) {
-                try {
-                    HttpURLConnection head = open(partUrl);
-                    head.setRequestMethod("HEAD");
-                    if (head.getResponseCode() == 200
-                            && head.getContentLengthLong() > 0) {
-                        b64Total += head.getContentLengthLong();
-                    }
-                    head.disconnect();
-                } catch (Exception ignored) {}
-            }
-            total = PartsUtil.estimateDecodedSize(b64Total);
-        }
         final long totalFinal = total;
-        PartsUtil.Decoder decoder = new PartsUtil.Decoder();
-        byte[] buf = new byte[128 * 1024];
-        for (int i = 0; i < info.apkParts.size(); i++) {
-            HttpURLConnection conn = open(info.apkParts.get(i));
-            int code = conn.getResponseCode();
-            if (code != 200) {
-                throw new Exception("Update-এর " + (i + 1) + " নম্বর অংশ নামেনি (HTTP "
-                        + code + ")। আবার চেষ্টা করুন।");
-            }
-            try (InputStream in = conn.getInputStream()) {
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    decoder.feed(buf, 0, n, out);
-                    if (progress != null) {
-                        progress.onProgress(decoder.written(), totalFinal,
-                                speed(decoder.written(), startMs));
+        int nParts = info.apkParts.size();
+        java.io.File[] partFiles = new java.io.File[nParts];
+        java.util.concurrent.atomic.AtomicLong b64Done =
+                new java.util.concurrent.atomic.AtomicLong();
+        java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newFixedThreadPool(4);
+        try {
+            java.util.List<java.util.concurrent.Future<?>> futures =
+                    new java.util.ArrayList<>();
+            for (int i = 0; i < nParts; i++) {
+                final int idx = i;
+                partFiles[i] = java.io.File.createTempFile(
+                        "mrtube-part-" + i + "-", ".b64");
+                futures.add(pool.submit(() -> {
+                    HttpURLConnection conn = open(info.apkParts.get(idx));
+                    int code = conn.getResponseCode();
+                    if (code != 200) throw new Exception(
+                            "Update-এর " + (idx + 1)
+                            + " নম্বর অংশ নামেনি (HTTP " + code
+                            + ")। আবার চেষ্টা করুন।");
+                    byte[] buf = new byte[128 * 1024];
+                    try (InputStream in = conn.getInputStream();
+                         OutputStream fo = new FileOutputStream(
+                                 partFiles[idx])) {
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            fo.write(buf, 0, n);
+                            long done = b64Done.addAndGet(n);
+                            if (progress != null && totalFinal > 0) {
+                                long approx = Math.min(totalFinal,
+                                        done * 3 / 4);
+                                progress.onProgress(approx, totalFinal,
+                                        speed(approx, startMs));
+                            }
+                        }
                     }
+                    return null;
+                }));
+            }
+            for (java.util.concurrent.Future<?> f : futures) {
+                try { f.get(); }
+                catch (java.util.concurrent.ExecutionException ee) {
+                    throw new Exception(String.valueOf(
+                            ee.getCause() == null ? ee
+                                    : ee.getCause().getMessage()));
                 }
             }
+        } finally {
+            pool.shutdownNow();
         }
-        decoder.finish(out);
-        if (progress != null) {
-            progress.onProgress(decoder.written(), totalFinal,
-                    speed(decoder.written(), startMs));
+        try {
+            PartsUtil.Decoder decoder = new PartsUtil.Decoder();
+            byte[] buf = new byte[128 * 1024];
+            for (java.io.File pf : partFiles) {
+                try (InputStream in = new java.io.FileInputStream(pf)) {
+                    int n;
+                    while ((n = in.read(buf)) > 0)
+                        decoder.feed(buf, 0, n, out);
+                }
+            }
+            decoder.finish(out);
+            if (progress != null) {
+                progress.onProgress(decoder.written(), totalFinal,
+                        speed(decoder.written(), startMs));
+            }
+            return decoder.written();
+        } finally {
+            for (java.io.File pf : partFiles) {
+                try { if (pf != null) pf.delete(); }
+                catch (Exception ignored) {}
+            }
         }
-        return decoder.written();
     }
 
     private static long downloadDirect(String url, OutputStream out,

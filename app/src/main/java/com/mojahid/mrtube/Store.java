@@ -17,12 +17,69 @@ public final class Store {
     private Store() {}
 
     private static SharedPreferences prefs;
+    private static Context appContext;
 
     public static synchronized void init(Context ctx) {
+        appContext = ctx.getApplicationContext();
         if (prefs == null) {
-            prefs = ctx.getApplicationContext()
+            prefs = appContext
                     .getSharedPreferences("mrtube", Context.MODE_PRIVATE);
         }
+    }
+
+    // ---- measured network speed (v2.3 initial quality) ----
+    /** Real download speed sampled during playback (TrafficStats),
+     *  smoothed. Used so a video STARTS at a quality the current
+     *  network can carry, or lower — never above it. */
+    public static void setMeasuredKbps(int kbps) {
+        if (kbps <= 0 || kbps > 200000) return;
+        int old = prefs.getInt("measured_kbps", 0);
+        int smooth = old > 0 ? (old * 2 + kbps) / 3 : kbps;
+        prefs.edit().putInt("measured_kbps", smooth)
+                .putLong("measured_kbps_at",
+                        System.currentTimeMillis()).apply();
+    }
+
+    public static int measuredKbps() {
+        long at = prefs.getLong("measured_kbps_at", 0);
+        if (at <= 0 || System.currentTimeMillis() - at
+                > 30 * 60 * 1000L) return 0;
+        return prefs.getInt("measured_kbps", 0);
+    }
+
+    /** Height a video should START at for the network right now:
+     *  very slow 144/240, medium 360, good 480, measured-fast 720.
+     *  Auto steps up later when the buffer is healthy; a manual
+     *  quality choice is never overridden by this. */
+    public static int networkTargetHeight() {
+        // v2.6: at ~42KB/s (Mojahid screenshot) even 240p
+        // (~40-60KB/s) cannot start; slow/data-saver = 144p.
+        if (dataSaver() || slowNet()) return 144;
+        int kbps = measuredKbps();
+        boolean measured = kbps > 0;
+        if (!measured && appContext != null) {
+            try {
+                android.net.ConnectivityManager cm =
+                        (android.net.ConnectivityManager) appContext
+                                .getSystemService(
+                                        Context.CONNECTIVITY_SERVICE);
+                android.net.Network net = cm.getActiveNetwork();
+                android.net.NetworkCapabilities caps = net == null
+                        ? null : cm.getNetworkCapabilities(net);
+                if (caps != null) {
+                    kbps = caps.getLinkDownstreamBandwidthKbps();
+                }
+            } catch (Exception ignored) {}
+        }
+        if (kbps <= 0) return 360;
+        if (kbps < 650) return 144;
+        if (kbps < 1200) return 240;
+        if (kbps < 1600) return 360;
+        if (kbps < 3200) return 480;
+        // Link-rate alone (WiFi) is inflated: unmeasured starts
+        // at 480 and Auto steps up; only a real measured speed
+        // earns a 720p start.
+        return measured ? 720 : 480;
     }
 
     // ---- settings ----
@@ -55,6 +112,21 @@ public final class Store {
     }
     public static void setDataSaver(boolean on) {
         prefs.edit().putBoolean("data_saver", on).apply();
+    }
+    /** Learned slow net — EXPIRES after 20 min (v2.1). Before,
+     *  this boolean never expired, so one bad evening pinned
+     *  every later video to 144p/240p forever. */
+    public static boolean slowNet() {
+        if (!prefs.getBoolean("slow_net", false)) return false;
+        long at = prefs.getLong("slow_net_at", 0);
+        return at > 0
+                && System.currentTimeMillis() - at < 20 * 60 * 1000L;
+    }
+    public static void setSlowNet(boolean on) {
+        prefs.edit().putBoolean("slow_net", on)
+                .putLong("slow_net_at",
+                        on ? System.currentTimeMillis() : 0)
+                .apply();
     }
     public static boolean autoplayNext() {
         return prefs.getBoolean("autoplay_next", true);
@@ -149,6 +221,7 @@ public final class Store {
     }
 
     public static void addHistory(Yt.Video v) {
+        v.watchedAtMs = System.currentTimeMillis();
         List<Yt.Video> list = history();
         list.removeIf(x -> x.videoId.equals(v.videoId));
         list.add(0, v);
@@ -171,7 +244,11 @@ public final class Store {
     }
 
     public static void clearHistory() {
-        prefs.edit().remove("history").apply();
+        SharedPreferences.Editor e = prefs.edit().remove("history");
+        for (String key : prefs.getAll().keySet()) {
+            if (key.startsWith("resume_")) e.remove(key);
+        }
+        e.apply();
     }
 
     private static List<Yt.Video> loadList(String key) {
@@ -223,7 +300,21 @@ public final class Store {
     }
 
     public static void setResumeMs(String videoId, long ms) {
-        if (ms < 5000) prefs.edit().remove("resume_" + videoId).apply();
-        else prefs.edit().putLong("resume_" + videoId, ms).apply();
+        setResumeMs(videoId, ms, 0);
+    }
+
+    /** commit(), not apply(): position must survive the app being
+     *  killed right after pause/back/mini-close. */
+    public static void setResumeMs(String videoId, long ms, long durMs) {
+        if (videoId == null || videoId.isEmpty()) return;
+        SharedPreferences.Editor e = prefs.edit();
+        if (ms < 5000) e.remove("resume_" + videoId);
+        else e.putLong("resume_" + videoId, ms);
+        if (durMs > 0) e.putLong("resume_dur_" + videoId, durMs);
+        e.commit();
+    }
+
+    public static long resumeDurationMs(String videoId) {
+        return prefs.getLong("resume_dur_" + videoId, 0);
     }
 }
