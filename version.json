@@ -1,22 +1,22 @@
 {
-  "versionCode": 1,
-  "versionName": "1.0",
+  "versionCode": 18,
+  "versionName": "2.7",
   "apk_parts": [
-    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v1.0/part-001.b64",
-    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v1.0/part-002.b64",
-    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v1.0/part-003.b64",
-    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v1.0/part-004.b64",
-    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v1.0/part-005.b64",
-    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v1.0/part-006.b64",
-    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v1.0/part-007.b64",
-    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v1.0/part-008.b64",
-    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v1.0/part-009.b64",
-    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v1.0/part-010.b64",
-    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v1.0/part-011.b64",
-    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v1.0/part-012.b64",
-    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v1.0/part-013.b64"
+    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v2.7/part-001.b64",
+    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v2.7/part-002.b64",
+    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v2.7/part-003.b64",
+    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v2.7/part-004.b64",
+    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v2.7/part-005.b64",
+    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v2.7/part-006.b64",
+    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v2.7/part-007.b64",
+    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v2.7/part-008.b64",
+    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v2.7/part-009.b64",
+    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v2.7/part-010.b64",
+    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v2.7/part-011.b64",
+    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v2.7/part-012.b64",
+    "https://raw.githubusercontent.com/mojahidrobi21-ctrl/mrtube/main/releases/v2.7/part-013.b64"
   ],
-  "apk_sha256": "2f68aca4a186f07870c911bb20848f165798da5e897e280b72cbdd0ed7b99635",
-  "apk_size": 37403987,
-  "notes_bn": "প্রথম version: YouTube-এর মতো feed, instant search, click করলেই play, phone lock করলেও audio চলবে, ad নেই।"
+  "apk_sha256": "23dcf7603fecf4efaec10a4aaa84aa6df5056bbbb8fee4d038f2ca249afb77ec",
+  "apk_size": 37459175,
+  "notes_bn": "ভিডিও click করলেই তাড়াতাড়ি চালু হবে, feed-এ নতুন ভিডিও আসবে, পুরনো বারবার থাকবে না। Update app-এর ভিতরেই হবে।"
 }
